@@ -4,6 +4,7 @@
 import argparse
 import base64
 import copy
+import datetime
 import hashlib
 import importlib.util
 import json
@@ -102,6 +103,24 @@ IM_PATHS = {
     "log": {"path": "/var/lib/longhorn/logs", "type": "DirectoryOrCreate"},
 }
 BUNDLE_FILES = h.bundle_files()
+CANARY_POLICY = {
+    "namespace": "kube-system",
+    "image": "docker.io/library/postgres:18-alpine@sha256:123b17998ccaf47e53b502e8c6a1e79afd8f579c6f3eec83c563da026f957395",
+    "active_deadline_seconds": 90, "maximum_seconds": 180, "cleanup_seconds": 60,
+}
+CANARY_SCRIPT = r"""set -eu
+test "$(id -u)" = 0
+gosu 70:70 /bin/sh -ec '
+test "$(id -u)" = 70
+profile=$(cat /proc/self/attr/current)
+case "$profile" in "cri-containerd.apparmor.d (enforce)"|cri-containerd.apparmor.d//\&*"(enforce)") ;; *) exit 41 ;; esac
+trap ":" USR1
+kill -USR1 "$$"
+if denial=$(dd if=/proc/kcore of=/dev/null bs=1 count=1 2>&1); then exit 42; fi
+case "$denial" in *"Permission denied"*|*"Operation not permitted"*) ;; *) exit 43 ;; esac
+printf "%s\n" "NMCW1:$1:RuntimeDefault:UID70:SELF-SIGNAL:PROTECTED-READ-DENIED"
+' canary "$1"
+"""
 
 
 def select_profile(name):
@@ -119,6 +138,10 @@ def profile_scope(plan, policy):
                 and policy["worker1_cold"]["apparmor"] == h.apparmor_binding()
                 and plan.get("apparmor") == h.apparmor_binding(),
                 "Worker1 version-bound signal protection policy/approval drift")
+        require(policy["worker1_cold"].get("post_boot_canary") == CANARY_POLICY
+                and plan.get("post_boot_canary", {}).get("policy") == CANARY_POLICY
+                and plan["post_boot_canary"].get("script_sha256") == sha(CANARY_SCRIPT.encode()),
+                "Unapproved worker1 native canary source/image/policy")
 
 
 def apparmor_host(host):
@@ -508,6 +531,7 @@ def worker_contract(plan, policy, run_id, step_id, started, deadline):
         "source_bindings": plan["source_bindings"], "bindings": plan["bindings"],
         "peer_scope": plan["peer_scope"],
         **({"cold_profile": "worker1", "schema": "node-maintenance-cold-v2"} if h.PROFILE == "worker1" else {}),
+        **({"post_boot_canary": plan["post_boot_canary"]} if h.PROFILE == "worker1" else {}),
         "started_epoch": started, "deadline_epoch": deadline,
         "os_payload": {
             "operation": "os", "run_id": step_id, "cold_run_id": run_id, "name": WORKER, "role": "agent",
@@ -549,6 +573,126 @@ def worker_finalizer_units(contract):
     }
 
 
+def worker_boot_unit_name(contract):
+    require(h.PROFILE == "worker1", "No legacy worker boot unit")
+    h.contract_scope(contract)
+    return "node-maintenance-worker1-cold-worker-" + contract["run_id"] + "-boot.service"
+
+
+def worker_boot_unit(contract):
+    name = worker_boot_unit_name(contract)
+    directory = "/var/lib/node-maintenance-worker1-cold-worker/" + contract["run_id"]
+    payload = base64.b64encode(canonical({"operation": "cold-worker-boot-proof", "run_id": contract["run_id"],
+                                        "cold_profile": "worker1"})).decode()
+    return ("[Unit]\nDescription=Bound worker1 new-boot AppArmor proof\n"
+            "After=apparmor.service rke2-agent.service\n[Service]\nType=oneshot\nUser=root\n"
+            f"ExecStart=/usr/bin/python3 -B {directory}/.github/scripts/node-maintenance-host.py {payload}\n"
+            "UMask=0077\nRestart=no\nTimeoutStartSec=90s\nSendSIGKILL=no\nKillMode=process\n"
+            "[Install]\nWantedBy=multi-user.target\n")
+
+
+def canary_source(policy, api):
+    require(policy["worker1_cold"].get("post_boot_canary") == CANARY_POLICY, "Unreviewed native canary policy")
+    control = api.get("statefulsets", "sure-finance", "sure-finance-maybe-finance-postgresql")
+    pods = [pod for pod in api.items("pods", "sure-finance")
+            if owners(pod) == [{"kind": "StatefulSet", "name": control["metadata"]["name"],
+                               "uid": control["metadata"]["uid"]}] and m.evictable(pod)]
+    require(len(pods) == 1 and m.pod_ready(pods[0]), "Exact Ready production PostgreSQL image source required")
+    containers = control["spec"]["template"]["spec"]["containers"]
+    statuses = [s for s in pods[0]["status"].get("containerStatuses", []) if s["name"] == "postgresql"]
+    require(len(containers) == len(statuses) == 1 and containers[0]["name"] == "postgresql"
+            and containers[0]["image"] == CANARY_POLICY["image"]
+            and pods[0]["spec"]["containers"][0]["image"] == CANARY_POLICY["image"]
+            and re.fullmatch(r"(?:docker-pullable://)?docker.io/library/postgres@sha256:[a-f0-9]{64}",
+                             statuses[0].get("imageID", "")), "Actual production PostgreSQL image pin/identity drift")
+    return {"policy": CANARY_POLICY, "script_sha256": sha(CANARY_SCRIPT.encode()),
+            "production_uid": control["metadata"]["uid"], "production_pod_uid": pods[0]["metadata"]["uid"],
+            "image_id": statuses[0]["imageID"]}
+
+
+def canary_manifest(plan, state, attempt_id):
+    require(h.PROFILE == "worker1" and re.fullmatch("[a-f0-9]{32}", attempt_id),
+            "Foreign native canary attempt/profile")
+    return {"apiVersion": "v1", "kind": "Pod", "metadata": {
+        "name": "nmc-w1-aa-" + attempt_id, "namespace": CANARY_POLICY["namespace"],
+        "labels": {"node-maintenance/profile": "worker1", "node-maintenance/run": state["run_id"],
+                   "node-maintenance/step": state["host_step_id"], "node-maintenance/attempt": attempt_id},
+        "annotations": {"node-maintenance/plan-sha256": sha(canonical(plan)),
+                        "node-maintenance/source-sha256": sha(canonical(plan["source_bindings"]))}},
+        "spec": {"restartPolicy": "Never", "activeDeadlineSeconds": CANARY_POLICY["active_deadline_seconds"],
+                 "terminationGracePeriodSeconds": 10, "automountServiceAccountToken": False,
+                 "enableServiceLinks": False, "serviceAccountName": "default", "schedulerName": "default-scheduler",
+                 "preemptionPolicy": "Never", "dnsPolicy": "ClusterFirst",
+                 "hostNetwork": False, "hostPID": False, "hostIPC": False,
+                 "nodeSelector": {"kubernetes.io/hostname": WORKER},
+                 "tolerations": [{"key": "node.kubernetes.io/unschedulable", "operator": "Exists", "effect": "NoSchedule"},
+                                 {"key": "node.kubernetes.io/not-ready", "operator": "Exists", "effect": "NoExecute",
+                                  "tolerationSeconds": 300},
+                                 {"key": "node.kubernetes.io/unreachable", "operator": "Exists", "effect": "NoExecute",
+                                  "tolerationSeconds": 300}],
+                 "securityContext": {"seccompProfile": {"type": "RuntimeDefault"}},
+                 "containers": [{"name": "canary", "image": CANARY_POLICY["image"], "imagePullPolicy": "IfNotPresent",
+                                 "command": ["/bin/sh", "-ec", CANARY_SCRIPT, "canary", attempt_id],
+                                 "stdin": False, "stdinOnce": False, "tty": False,
+                                 "terminationMessagePath": "/dev/termination-log", "terminationMessagePolicy": "File",
+                                 "securityContext": {"runAsUser": 0, "runAsGroup": 0, "privileged": False,
+                                                     "allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True,
+                                                     "capabilities": {"drop": ["ALL"], "add": ["SETUID", "SETGID"]},
+                                                     "appArmorProfile": {"type": "RuntimeDefault"}},
+                                 "resources": {"requests": {"cpu": "5m", "memory": "16Mi"},
+                                               "limits": {"cpu": "100m", "memory": "64Mi"}}}]}}
+
+
+def canary_pod_scope(pod, manifest, uid=None, deleting=False):
+    meta, expected = pod["metadata"], manifest["metadata"]
+    require(pod["kind"] == "Pod" and all(meta.get(k) == expected[k] for k in ("name", "namespace", "labels"))
+            and all(meta.get("annotations", {}).get(k) == v for k, v in expected["annotations"].items())
+            and not owners(pod) and meta.get("uid") and (uid is None or meta["uid"] == uid)
+            and (deleting or not meta.get("deletionTimestamp")), "Foreign/replaced native canary Pod identity")
+    spec = copy.deepcopy(pod["spec"])
+    expected_spec = copy.deepcopy(manifest["spec"])
+    require(spec.pop("nodeName", "") in ("", WORKER), "Native canary scheduled on a foreign node")
+    require(spec.pop("serviceAccount", "default") == "default" and spec.pop("priority", 0) == 0,
+            "Native canary service account/priority mutation")
+    # Kubernetes omits these explicitly false, non-pointer fields on JSON output.
+    for value in (spec, expected_spec):
+        require(all(value.get(k, False) is False for k in ("hostNetwork", "hostPID", "hostIPC")),
+                "Native canary host namespace mutation")
+        for k in ("hostNetwork", "hostPID", "hostIPC"):
+            value.pop(k, None)
+        for container in value["containers"]:
+            require(all(container.get(k, False) is False for k in ("stdin", "stdinOnce", "tty")),
+                    "Native canary interactive process mutation")
+            for k in ("stdin", "stdinOnce", "tty"):
+                container.pop(k, None)
+    require(not any(k.startswith("container.apparmor.security.beta.kubernetes.io/") for k in meta.get("annotations", {}))
+            and canonical(spec) == canonical(expected_spec),
+            "Native canary admission/confinement/credential/storage scope drift")
+
+
+def boot_proof_gate(plan, state, host, worker, now):
+    proof, unit = worker.get("boot_proof"), worker.get("boot_unit", {})
+    require(isinstance(proof, dict) and proof.get("schema") == "worker1-root-boot-v2"
+            and proof.get("node") == WORKER and proof.get("boot_id") == host["boot_id"]
+            and proof.get("kernel") == host["kernel"] == state["worker_contract"]["os_payload"]["kernel"]
+            and host["boot_id"] != plan["bindings"][WORKER]["boot_id"]
+            and all(proof.get(k) == state["worker_contract"][k]
+                    for k in ("run_id", "host_step_id", "plan_sha256", "source_bindings"))
+            and proof.get("contract_sha256") == state["worker_contract_sha256"]
+            and proof.get("binding") == h.apparmor_binding() and proof.get("enforced") is True
+            and state["host_receipt"]["completed_epoch"] <= proof["verified_epoch"] <= now,
+            "Fresh run/source/new-kernel-bound root boot enforcement proof required")
+    require(worker.get("boot_unit_enabled") is True
+            and worker.get("boot_unit_sha256") == sha(worker_boot_unit(state["worker_contract"]).encode())
+            and unit.get("LoadState") == "loaded" and unit.get("ActiveState") == "inactive"
+            and unit.get("User") == "root" and unit.get("MainPID") == unit.get("ControlPID") == "0"
+            and unit.get("Job") == "0"
+            and unit.get("FragmentPath") == "/etc/systemd/system/" + worker_boot_unit_name(state["worker_contract"]),
+            "Exact completed root boot-proof unit required; no failed/missing-unit acceptance")
+    apparmor_host(host)
+    return proof
+
+
 def worker_finalizer_ready(proof, contract, now):
     finalizer = proof["finalizer"]
     units = worker_finalizer_units(contract)
@@ -585,12 +729,51 @@ def worker_ready(proof, contract, now):
             and unit["User"] == "root" and int(unit["MainPID"]) == record["pid"] > 0
             and proof["unit_sha256"] == sha(worker_unit(contract).encode()),
             "Genuine live exact worker standby readiness required BEFORE first pause")
+    if h.PROFILE == "worker1":
+        boot = proof.get("boot_unit", {})
+        require(proof.get("boot_unit_enabled") is True and proof.get("boot_proof") is None
+                and proof.get("boot_unit_sha256") == sha(worker_boot_unit(contract).encode())
+                and boot.get("LoadState") == "loaded" and boot.get("User") == "root"
+                and boot.get("ActiveState") == "inactive" and boot.get("Job") == "0"
+                and boot.get("MainPID") == boot.get("ControlPID") == "0"
+                and boot.get("FragmentPath") == "/etc/systemd/system/" + worker_boot_unit_name(contract),
+                "Exact enabled future root boot producer required BEFORE first pause")
 
 
 class API:
     get = staticmethod(m.get)
     items = staticmethod(m.items)
     kube = staticmethod(m.kube)
+
+    def canary_write(self, operation, value, namespace, name=None, dry_run=False):
+        require(h.PROFILE == "worker1" and namespace == CANARY_POLICY["namespace"],
+                "Native canary writes are future worker1/kube-system only")
+        command = getattr(self, "kubectl_command", ["kubectl"])
+        args = [*command, "--request-timeout=30s"]
+        if operation == "create":
+            require(value.get("kind") == "Pod" and value["metadata"]["namespace"] == namespace
+                    and re.fullmatch("nmc-w1-aa-[a-f0-9]{32}", value["metadata"]["name"]),
+                    "Foreign native canary create scope")
+            args += ["create", "-f", "-", "-o", "json"]
+            if dry_run:
+                args += ["--dry-run=server"]
+        else:
+            require(operation == "delete" and namespace == CANARY_POLICY["namespace"]
+                    and re.fullmatch("nmc-w1-aa-[a-f0-9]{32}", name), "Foreign native canary delete")
+            require(set(value) == {"apiVersion", "kind", "gracePeriodSeconds", "preconditions"}
+                    and value["apiVersion"] == "v1" and value["kind"] == "DeleteOptions"
+                    and value["gracePeriodSeconds"] == 10
+                    and set(value["preconditions"]) == {"uid", "resourceVersion"}
+                    and all(isinstance(v, str) and v for v in value["preconditions"].values()),
+                    "Native cleanup requires ordinary exact UID/resourceVersion-precondition DeleteOptions")
+            args += ["delete", "--raw=/api/v1/namespaces/" + namespace + "/pods/" + name, "-f", "-"]
+        result = subprocess.run(args, input=canonical(value).decode(), capture_output=True, text=True, timeout=40)
+        require(result.returncode == 0, "Native canary create/UID-precondition delete failed; no fallback")
+        return json.loads(result.stdout)
+
+    def canary_log(self, name):
+        return self.kube("-n", CANARY_POLICY["namespace"], "logs", name, "-c", "canary",
+                         "--tail=2", "--limit-bytes=2048")
 
     def patch(self, row, obj, changes, dry_run=False):
         require(row["kind"] != "PodDisruptionBudget"
@@ -784,7 +967,8 @@ def build_plan(policy, api=None):
     plan = {
         "action": ACTION, "worker2_only": h.PROFILE == "worker2", "nodes": baseline["nodes"], "release": None,
         **({"cold_profile": "worker1", "worker_only": WORKER, "schema": "node-maintenance-cold-v2",
-            "apparmor": h.apparmor_binding(), "storage_nodes": storage_node_bindings(policy, api)}
+            "apparmor": h.apparmor_binding(), "storage_nodes": storage_node_bindings(policy, api),
+            "post_boot_canary": canary_source(policy, api)}
            if h.PROFILE == "worker1" else {}),
         "created_epoch": int(time.time()), "cluster_uid": inventory["cluster_uid"],
         "policy_sha256": baseline["policy_sha256"], "runner_sha256": baseline["runner_sha256"],
@@ -807,8 +991,6 @@ def build_plan(policy, api=None):
         "blockers": [],
     }
     plan["blockers"] = cold_scheduling(plan, policy, api)
-    if h.activation_problem():
-        plan["blockers"].append(h.activation_problem())
     plan["migration"] = migration_snapshot(plan, policy, api)
     plan["admission"] = admission_preflight(plan, api)
     return plan
@@ -1169,6 +1351,8 @@ class Journal:
         status["failure_type"] = state.get("failure_type")
         status["failure_stage"] = state.get("failure_stage")
         status["failure_reason"] = state.get("failure_reason")
+        if h.PROFILE == "worker1":
+            status.update(cold_profile="worker1", schema="node-maintenance-cold-v2")
         path = status_directory / (state["run_id"] + ".next")
         self.discard_uncommitted(path)
         with path.open("x", encoding="utf-8") as stream:
@@ -1193,6 +1377,16 @@ class Journal:
             fcntl.flock(mutex, fcntl.LOCK_EX)
             return callback()
 
+    def canary(self, callback):
+        import fcntl
+        fd = os.open(self.directory / "canary-mutex", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "a") as mutex:
+            meta = os.fstat(mutex.fileno())
+            require(stat.S_ISREG(meta.st_mode) and meta.st_uid == 0 and meta.st_nlink == 1
+                    and stat.S_IMODE(meta.st_mode) == 0o600, "Private root canary mutex identity/mode drift")
+            fcntl.flock(mutex, fcntl.LOCK_EX)
+            return callback()
+
 
 class Coordinator:
     def __init__(self, plan, approval, policy, journal, api=None, now=None):
@@ -1200,6 +1394,176 @@ class Coordinator:
         profile_scope(plan, policy)
         self.plan, self.approval, self.policy, self.journal = plan, approval, policy, journal
         self.api, self.now = api or API(), now or time.time
+
+    def canary_preflight(self):
+        state = self.journal.read()
+        self.journal.transaction(lambda s: self.gate(s))
+        manifest = canary_manifest(self.plan, state, "0" * 32)
+        admitted = self.api.canary_write("create", manifest, CANARY_POLICY["namespace"], dry_run=True)
+        canary_pod_scope(admitted, manifest)
+
+    def canary_host_scope(self, host, state):
+        require(state.get("host_started") and state.get("host_packages_complete")
+                and host.get("default_target") == "multi-user.target"
+                and state["host_receipt"]["contract_sha256"] == state["worker_contract_sha256"],
+                "Native canary requires the actual bound completed host step")
+        worker = self.api.worker_status(self.policy, state["run_id"])
+        verify_worker(worker["record"], state["worker_contract"])
+        require(worker["record"].get("phase") == "packages-complete"
+                and worker["record"].get("receipt") == state["host_receipt"],
+                "Actual worker package receipt/phase drift")
+        root = boot_proof_gate(self.plan, state, host, worker, self.now())
+        node = self.api.get("nodes", name=WORKER)
+        info = node["status"]["nodeInfo"]
+        require(info.get("bootID") == host["boot_id"] and info.get("kernelVersion") == host["kernel"]
+                and info.get("containerRuntimeVersion") == "containerd://" + h.apparmor_binding()["containerd_version"]
+                and m.pod_ready({"metadata": {}, "status": node["status"]}),
+                "Fresh native kubelet boot/kernel/runtime/Ready proof required")
+        return {"run_id": state["run_id"], "host_step_id": state["host_step_id"], "node": WORKER,
+                "plan_sha256": self.approval, "source_bindings": self.plan["source_bindings"],
+                "boot_id": host["boot_id"], "kernel": host["kernel"], "binding": host["apparmor"],
+                "root_boot_proof_sha256": sha(canonical(root))}
+
+    def canary_current_pod(self, name):
+        rows = [pod for pod in self.api.items("pods", CANARY_POLICY["namespace"])
+                if pod["metadata"]["name"] == name]
+        require(len(rows) <= 1, "Ambiguous owned canary Pod")
+        return rows[0] if rows else None
+
+    def canary_cleanup(self, attempt):
+        end = time.monotonic() + CANARY_POLICY["cleanup_seconds"]
+        require(attempt.get("pod_uid"), "Ambiguous create has no committed Pod UID; retain the bounded Pod")
+        while True:
+            pod = self.canary_current_pod(attempt["name"])
+            if pod is None:
+                require(attempt.get("delete_intent"), "Canary vanished without an owned UID deletion intent")
+                self.journal.transaction(lambda s: s["apparmor_canary"].update(
+                    cleanup={"pod_uid": attempt["pod_uid"], "uid_precondition": True, "absent": True,
+                             "verified_epoch": self.now()}))
+                return
+            require(pod["metadata"]["uid"] == attempt["pod_uid"]
+                    and pod["metadata"]["namespace"] == CANARY_POLICY["namespace"],
+                    "Replacement Pod must never be deleted as an owned canary")
+            if not pod["metadata"].get("deletionTimestamp"):
+                options = {"apiVersion": "v1", "kind": "DeleteOptions", "gracePeriodSeconds": 10,
+                           "preconditions": {"uid": attempt["pod_uid"],
+                                             "resourceVersion": pod["metadata"]["resourceVersion"]}}
+                self.journal.transaction(lambda s: s["apparmor_canary"].update(delete_intent=True))
+                attempt["delete_intent"] = True
+                self.api.canary_write("delete", options, CANARY_POLICY["namespace"], attempt["name"])
+            require(time.monotonic() < end, "Ordinary UID-precondition canary cleanup is still pending")
+            self.journal.transaction(lambda s: self.gate(s))
+            time.sleep(2)
+
+    def canary_return_gate(self, state, host):
+        attempt = state.get("apparmor_canary", {})
+        result, cleanup = attempt.get("result", {}), attempt.get("cleanup", {})
+        require(attempt.get("phase") == "complete" and result.get("schema") == "worker1-postboot-apparmor-v2"
+                and result.get("scope") == attempt.get("scope")
+                and all(result.get("scope", {}).get(k) == v for k, v in {
+                    "run_id": state["run_id"], "host_step_id": state["host_step_id"], "node": WORKER,
+                    "plan_sha256": self.approval, "source_bindings": self.plan["source_bindings"],
+                    "boot_id": host["boot_id"], "kernel": host["kernel"], "binding": host["apparmor"]}.items())
+                and result.get("attempt_id") == attempt.get("attempt_id")
+                and result.get("pod_uid") == cleanup.get("pod_uid") == attempt.get("pod_uid")
+                and result.get("image") == CANARY_POLICY["image"]
+                and result.get("image_id") == self.plan["post_boot_canary"]["image_id"]
+                and result.get("pod_spec_sha256") == sha(canonical(
+                    canary_manifest(self.plan, state, attempt["attempt_id"])["spec"]))
+                and result.get("uid") == 70 and result.get("self_signal") is True
+                and result.get("protected_read_denied") is True and result.get("runtime_default") is True
+                and result.get("no_storage") is True and result.get("no_token") is True
+                and cleanup.get("uid_precondition") is True and cleanup.get("absent") is True
+                and attempt["started_epoch"] <= result["pod_started_epoch"] <= result["pod_finished_epoch"]
+                <= result["verified_epoch"] <= cleanup["verified_epoch"] <= self.now(),
+                "Fresh owned native canary success and UID cleanup proof required; no receipt fallback")
+        return result
+
+    def ensure_postboot_canary(self, host):
+        require(h.PROFILE == "worker1", "Native producer is future worker1 only")
+        return self.journal.canary(lambda: self._postboot_canary(host))
+
+    def _postboot_canary(self, host):
+        state = self.journal.read()
+        self.journal.transaction(lambda s: self.gate(s))
+        scope = self.canary_host_scope(host, state)
+        attempt = state.get("apparmor_canary")
+        if attempt is None:
+            require(self.api.get("nodes", name=WORKER)["spec"].get("unschedulable") is True,
+                    "First post-boot canary must precede worker uncordon/warmup")
+            attempt_id = uuid.uuid4().hex
+            attempt = {"attempt_id": attempt_id, "scope": scope, "started_epoch": self.now(),
+                       "name": "nmc-w1-aa-" + attempt_id, "phase": "intent", "pod_uid": None}
+            self.journal.transaction(lambda s: s.update(apparmor_canary=copy.deepcopy(attempt)))
+        require(attempt["scope"] == scope, "Canary source/run/step/new boot/runtime replay")
+        manifest = canary_manifest(self.plan, state, attempt["attempt_id"])
+        if attempt["phase"] == "complete":
+            require(self.canary_current_pod(attempt["name"]) is None, "Canary name replaced after cleanup")
+            return self.canary_return_gate(self.journal.read(), host)
+        if attempt["phase"] == "failed":
+            if not attempt.get("cleanup") and attempt.get("pod_uid"):
+                self.canary_cleanup(attempt)
+            raise RuntimeError("Native AppArmor canary failed; retain recovery protection, never substitute baseline success")
+        if not attempt.get("pod_uid"):
+            require(self.canary_current_pod(attempt["name"]) is None,
+                    "Ambiguous create has no original committed UID; do not adopt or delete another Pod")
+            pod = self.api.canary_write("create", manifest, CANARY_POLICY["namespace"])
+            require(pod["metadata"].get("uid") and pod["metadata"]["name"] == attempt["name"]
+                    and pod["metadata"].get("namespace") == CANARY_POLICY["namespace"],
+                    "Native create did not return its original UID")
+            attempt.update(pod_uid=pod["metadata"]["uid"], phase="created")
+            self.journal.transaction(lambda s: s.update(apparmor_canary=copy.deepcopy(attempt)))
+        try:
+            if not attempt.get("result"):
+                while True:
+                    self.journal.transaction(lambda s: self.gate(s))
+                    pod = self.canary_current_pod(attempt["name"])
+                    require(pod is not None, "Created canary disappeared before outcome capture")
+                    canary_pod_scope(pod, manifest, attempt["pod_uid"])
+                    phase = pod.get("status", {}).get("phase")
+                    require(phase != "Failed", "Native RuntimeDefault/gosu/self-signal/denial canary failed")
+                    require(0 <= self.now() - attempt["started_epoch"] < CANARY_POLICY["maximum_seconds"],
+                            "Bounded native canary deadline exhausted")
+                    if phase == "Succeeded":
+                        break
+                    time.sleep(2)
+                statuses = pod["status"].get("containerStatuses", [])
+                require(len(statuses) == 1 and statuses[0].get("name") == "canary"
+                        and statuses[0].get("imageID") == self.plan["post_boot_canary"]["image_id"]
+                        and statuses[0].get("restartCount") == 0
+                        and statuses[0].get("state", {}).get("terminated", {}).get("exitCode") == 0,
+                        "Native canary actual image/restart/termination identity drift")
+                terminated = statuses[0]["state"]["terminated"]
+                require(all(isinstance(terminated.get(k), str)
+                            and terminated[k].endswith(("Z", "+00:00")) for k in ("startedAt", "finishedAt")),
+                        "Actual native UTC canary termination timestamps required")
+                epochs = [datetime.datetime.fromisoformat(terminated[k].replace("Z", "+00:00")).timestamp()
+                          for k in ("startedAt", "finishedAt")]
+                require(attempt["started_epoch"] <= epochs[0] <= epochs[1] <= self.now()
+                        and epochs[1] - epochs[0] <= CANARY_POLICY["active_deadline_seconds"],
+                        "Stale/replayed native canary outcome clock")
+                marker = "NMCW1:" + attempt["attempt_id"] + ":RuntimeDefault:UID70:SELF-SIGNAL:PROTECTED-READ-DENIED"
+                require(self.api.canary_log(attempt["name"]).strip() == marker, "Native canary outcome/nonce mismatch")
+                actual = self.api.host_audit(self.policy, WORKER)
+                require(self.canary_host_scope(actual, self.journal.read()) == scope,
+                        "Native boot/runtime/profile changed during canary")
+                require(0 <= self.now() - attempt["started_epoch"] < CANARY_POLICY["maximum_seconds"],
+                        "Native canary reproof exceeded its fresh outcome window")
+                result = {"schema": "worker1-postboot-apparmor-v2", "scope": scope,
+                          "attempt_id": attempt["attempt_id"], "pod_uid": attempt["pod_uid"],
+                          "pod_spec_sha256": sha(canonical(manifest["spec"])), "image": CANARY_POLICY["image"],
+                          "image_id": statuses[0]["imageID"], "uid": 70, "runtime_default": True,
+                          "self_signal": True, "protected_read_denied": True, "no_storage": True, "no_token": True,
+                          "pod_started_epoch": epochs[0], "pod_finished_epoch": epochs[1], "verified_epoch": self.now()}
+                attempt.update(result=result, phase="observed")
+                self.journal.transaction(lambda s: s.update(apparmor_canary=copy.deepcopy(attempt)))
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
+            self.journal.transaction(lambda s: s["apparmor_canary"].update(phase="failed"))
+            self.canary_cleanup(attempt)
+            raise
+        self.canary_cleanup(attempt)
+        self.journal.transaction(lambda s: s["apparmor_canary"].update(phase="complete"))
+        return self.canary_return_gate(self.journal.read(), host)
 
     def gate(self, state, disrupting=False):
         require(sha(canonical(self.plan)) == self.approval and state["plan_sha256"] == self.approval
@@ -1410,7 +1774,6 @@ class Coordinator:
                     "Actual normal eviction is incomplete")
 
     def execute(self):
-        h.require_activation()
         check_plan(self.plan, self.approval, self.policy, self.api)
         try:
             self.journal.transaction(lambda state: self.gate(state, True))
@@ -1580,6 +1943,8 @@ class Coordinator:
             raise RuntimeError("Package completion is not reboot completion; awaiting new worker2 boot")
         require(host["kernel"] == self.policy["kernel"] and host["default_target"] == "multi-user.target",
                 "Worker2 did not boot approved OS/kernel")
+        if h.PROFILE == "worker1":
+            self.ensure_postboot_canary(host)
         def finish(s):
             self.gate(s, True)
             s.update(host_complete=True, host_reboot_authorized=False,
@@ -1596,9 +1961,11 @@ class Coordinator:
                 and host["kernel"] == self.policy["kernel"]
                 and host["default_target"] == "multi-user.target",
                 "Verified host return requires the actual approved new OS boot")
+        native = self.canary_return_gate(state, host) if h.PROFILE == "worker1" else None
         return {"run_id": state["run_id"], "host_step_id": state["host_step_id"],
                 "plan_sha256": state["plan_sha256"], "boot_id": host["boot_id"],
-                "receipt_sha256": sha(canonical(state["host_receipt"]))}
+                "receipt_sha256": sha(canonical(state["host_receipt"])),
+                **({"canary_sha256": sha(canonical(native))} if native is not None else {})}
 
     def request_recovery(self, reason, cancel=False):
         def request(state):
@@ -1668,6 +2035,15 @@ class Coordinator:
             if rebooted:
                 require(host["kernel"] == self.policy["kernel"] and host["default_target"] == "multi-user.target",
                         "Worker2 did not boot approved OS/kernel; retain recovery lock")
+                if h.PROFILE == "worker1":
+                    self.ensure_postboot_canary(host)
+                    def verify_return(s):
+                        self.gate(s)
+                        s["host_complete"] = True
+                        if not s.get("recovery_cancelled"):
+                            s["verified_host_return"] = self.host_return_proof(s, host)
+                    self.journal.transaction(verify_return)
+                    state = self.journal.read()
             require(not state.get("host_complete") or rebooted, "Verified worker2 boot identity regressed")
             if state.get("verified_host_return") is not None:
                 require(state["verified_host_return"] == self.host_return_proof(state, host),
@@ -1763,7 +2139,13 @@ class Coordinator:
 
     def full_health(self):
         if h.PROFILE == "worker1":
-            apparmor_host(self.api.host_audit(self.policy, WORKER))
+            host = self.api.host_audit(self.policy, WORKER)
+            apparmor_host(host)
+            if host["boot_id"] != self.plan["bindings"][WORKER]["boot_id"]:
+                state = self.journal.read()
+                scope = self.canary_host_scope(host, state)
+                result = self.canary_return_gate(state, host)
+                require(result["scope"] == scope, "Current native boot proof changed after canary cleanup")
         cold_storage(self.plan, self.policy, self.api)
         native_gate(self.plan, self.policy, self.api, returned=bool(self.journal.read().get("cordon_intent")))
         self.original_controllers()
@@ -1961,7 +2343,6 @@ def stage_transport(node, run_id, local):
 
 
 def apply(plan, approval, policy, recovery_directory, token_confirmed):
-    h.require_activation()
     policy = m.profile_policy(policy, h.PROFILE)
     require(sys.stdin.isatty() and sys.stdout.isatty(), "Cold apply requires the existing real operator sudo terminal")
     check_plan(plan, approval, policy)
@@ -2034,13 +2415,17 @@ def apply(plan, approval, policy, recovery_directory, token_confirmed):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("execute", "guard", "recover"))
+    parser.add_argument("command", choices=("execute", "guard", "recover", "postboot-canary"))
     parser.add_argument("--directory", required=True)
     parser.add_argument("--profile", choices=("worker2", "worker1"), default="worker2")
     args = parser.parse_args()
     select_profile(args.profile)
     if args.command == "execute":
         load_runtime(args.directory).execute()
+    elif args.command == "postboot-canary":
+        require(h.PROFILE == "worker1", "postboot-canary requires explicit future worker1 profile")
+        c = load_runtime(args.directory)
+        c.ensure_postboot_canary(c.api.host_audit(c.policy, WORKER))
     else:
         guard(args.directory, args.command == "recover")
 

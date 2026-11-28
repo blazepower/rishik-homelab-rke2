@@ -709,6 +709,13 @@ def probe():
     return local_proof()
 
 
+def boot_unit_quiescent(native, path):
+    require(native["LoadState"] == "loaded" and native["ActiveState"] in ("inactive", "failed")
+            and native["Job"] == "0" and native["MainPID"] == native["ControlPID"] == "0"
+            and native["User"] == "root" and native["FragmentPath"] == str(path),
+            "Boot producer still active or foreign; retain channel")
+
+
 def cleanup(setup_id):
     identifier(setup_id)
     checked(PUBLIC, 0o755, directory=True)
@@ -757,6 +764,27 @@ def cleanup(setup_id):
                 native = h.worker_unit_status(cold_name("node-maintenance-cold-worker-") + grant["run_id"] + suffix)
                 require(native["ActiveState"] in ("inactive", "failed") and native["Job"] == "0",
                         "Worker finalizer still active; retain channel")
+            if PROFILE == "worker1":
+                boot = cold_name("node-maintenance-cold-worker-") + grant["run_id"] + "-boot.service"
+                path = Path("/etc/systemd/system") / boot
+                if path.exists():
+                    root = checked(h.cold_path("/var/lib/node-maintenance-cold-worker") / grant["run_id"],
+                                   0o700, directory=True)
+                    require(set(grant["source_bindings"]) == set(h.bundle_files()),
+                            "Boot cleanup requires the exact registered worker bundle")
+                    for relative, expected in grant["source_bindings"].items():
+                        require(sha(checked(root / relative, 0o600).read_bytes()) == expected,
+                                "Boot cleanup registered source drift")
+                    cold = h.load_cold(root / ".github/scripts/node-maintenance-cold.py")
+                    require(checked(path, 0o644).read_bytes()
+                            == cold.worker_boot_unit(status["contract"]).encode(),
+                            "Foreign boot producer unit; retain channel")
+                    native = h.worker_unit_status(boot)
+                    boot_unit_quiescent(native, path)
+                    h.worker_cgroup_empty(boot, native)
+                    execute(["/usr/bin/systemctl", "disable", boot])
+                    checked(path, 0o644).unlink()
+                    execute(["/usr/bin/systemctl", "daemon-reload"])
     authorization = directory / "authorization.json"
     record = (public_json(authorization) if authorization.exists()
               else json.loads(checked(directory / "authorization.pending.json", 0o600).read_bytes()))

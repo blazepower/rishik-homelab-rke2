@@ -56,15 +56,6 @@ def profile_payload():
     return {"cold_profile": "worker1"} if PROFILE == "worker1" else {}
 
 
-def activation_problem():
-    return ("Worker1 activation held: a source-bound native post-boot AppArmor canary producer "
-            "has not been integrated") if PROFILE == "worker1" else None
-
-
-def require_activation():
-    require(activation_problem() is None, activation_problem())
-
-
 def cold_name(value):
     return value.replace("node-maintenance-cold", "node-maintenance-worker1-cold") if PROFILE == "worker1" else value
 
@@ -124,20 +115,6 @@ def apparmor_binding():
     }
 
 
-def apparmor_evidence(proof, boot_id, kernel):
-    expected = apparmor_binding()
-    require(proof.get("schema") == "worker1-apparmor-native-v1"
-            and proof.get("node") == "rishik-worker1" and proof.get("boot_id") == boot_id
-            and proof.get("kernel") == kernel and proof.get("binding") == expected
-            and proof.get("uid") == 70 and proof.get("self_signal") is True
-            and proof.get("protected_read_denied") is True
-            and proof.get("no_storage") is True and proof.get("no_token") is True
-            and type(proof.get("verified_epoch")) in (int, float)
-            and math.isfinite(proof["verified_epoch"]) and 0 < proof["verified_epoch"] <= time.time(),
-            "Fresh boot-bound native worker1 signal/denial canary evidence required; no source-only acceptance")
-    return expected
-
-
 def worker1_apparmor_audit():
     require(socket.gethostname() == "rishik-worker1", "No controller/peer AppArmor repair or fallback")
     expected = apparmor_binding()
@@ -152,18 +129,79 @@ def worker1_apparmor_audit():
             and re.fullmatch(expected["containerd_revision"] + r"[a-f0-9]*", version[3]),
             "Worker1 version-bound containerd signal protection drift")
     require(command(["systemctl", "is-enabled", "apparmor.service"]) == "enabled"
-            and command(["systemctl", "is-active", "apparmor.service"]) == "active"
+            and command(["systemctl", "is-active", "apparmor.service"]) == "active",
+            "Worker1 AppArmor service drift")
+    if os.geteuid() == 0:
+        require("cri-containerd.apparmor.d (enforce)" in
+                Path("/sys/kernel/security/apparmor/profiles").read_text().splitlines(),
+                "Root worker AppArmor enforcement drift")
+    # This existing non-root peer read proves raw source/runtime, not kernel
+    # enforcement. The bound root boot unit and RuntimeDefault Pod prove that.
+    return expected
+
+
+def boot_proof_path(run_id):
+    require(PROFILE == "worker1" and re.fullmatch("[a-f0-9]{32}", run_id), "Foreign boot proof scope")
+    return cold_path("/var/lib/node-maintenance-cold-worker-status") / (run_id + "-boot.json")
+
+
+def worker_boot_proof(run_id):
+    require(PROFILE == "worker1", "Boot proof is future worker1 only")
+    directory, contract = worker_runtime(run_id)
+    cold = load_cold(directory / ".github/scripts/node-maintenance-cold.py")
+    native = worker_unit_status(cold.worker_boot_unit_name(contract))
+    require(native["User"] == "root" and native["MainPID"] == str(os.getpid())
+            and native["FragmentPath"] == "/etc/systemd/system/" + cold.worker_boot_unit_name(contract),
+            "Boot proof must execute in its exact registered root unit")
+    state = json.loads((directory / "state.json").read_text())
+    require(state["phase"] == "packages-complete"
+            and state["receipt"]["contract_sha256"] == state["contract_sha256"],
+            "Boot proof requires the bound completed package receipt")
+    host = audit()
+    require(host["boot_id"] != contract["bindings"][cold_worker()]["boot_id"]
+            and host["kernel"] == contract["os_payload"]["kernel"]
+            and host["default_target"] == "multi-user.target"
             and "cri-containerd.apparmor.d (enforce)" in
             Path("/sys/kernel/security/apparmor/profiles").read_text().splitlines(),
-            "Worker1 AppArmor enforcement/service drift")
-    boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-    require(re.fullmatch(r"[a-f0-9-]{36}", boot_id), "Invalid worker1 boot identity")
-    directory = Path("/var/lib/node-maintenance-worker1-cold-apparmor")
-    metadata = directory.lstat()
-    require(stat.S_ISDIR(metadata.st_mode) and metadata.st_uid == 0
-            and stat.S_IMODE(metadata.st_mode) == 0o755, "Native AppArmor evidence directory ownership/type drift")
-    proof = cold_public(directory / (boot_id + ".json"))
-    return apparmor_evidence(proof, boot_id, platform.release())
+            "Root proof requires the new approved kernel boot and actual AppArmor enforcement")
+    proof = {"schema": "worker1-root-boot-v2", "run_id": run_id, "host_step_id": contract["host_step_id"],
+             "node": cold_worker(), "boot_id": host["boot_id"], "kernel": host["kernel"],
+             "plan_sha256": contract["plan_sha256"], "source_bindings": contract["source_bindings"],
+             "contract_sha256": state["contract_sha256"], "binding": host["apparmor"],
+             "enforced": True, "verified_epoch": time.time()}
+    require(proof["verified_epoch"] >= state["receipt"]["completed_epoch"], "Boot proof clock rollback")
+    target = boot_proof_path(run_id)
+    meta = target.parent.lstat()
+    require(stat.S_ISDIR(meta.st_mode) and meta.st_uid == 0 and stat.S_IMODE(meta.st_mode) == 0o755,
+            "Root boot proof directory drift")
+    if target.exists() or target.is_symlink():
+        old = cold_public(target)
+        require({k: v for k, v in old.items() if k != "verified_epoch"}
+                == {k: v for k, v in proof.items() if k != "verified_epoch"},
+                "Never replace an issued boot proof or reset its clock")
+        require(state["receipt"]["completed_epoch"] <= old["verified_epoch"] <= proof["verified_epoch"],
+                "Issued boot proof clock drift")
+        return
+    pending = target.with_suffix(".pending")
+    if pending.exists() or pending.is_symlink():
+        old = cold_public(pending)
+        require({k: v for k, v in old.items() if k != "verified_epoch"}
+                == {k: v for k, v in proof.items() if k != "verified_epoch"},
+                "Foreign interrupted boot proof")
+        require(state["receipt"]["completed_epoch"] <= old["verified_epoch"] <= proof["verified_epoch"],
+                "Interrupted boot proof clock drift")
+    else:
+        with pending.open("xb") as output:
+            os.fchmod(output.fileno(), 0o444)
+            output.write(json.dumps(proof, sort_keys=True).encode())
+            output.flush()
+            os.fsync(output.fileno())
+    os.replace(pending, target)
+    fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def command(args, timeout=600):
@@ -569,7 +607,7 @@ def worker_status(run_id):
     record = cold_public(cold_path("/var/lib/node-maintenance-cold-worker-status") / (run_id + ".json"))
     contract_scope(record["contract"])
     unit = cold_name("node-maintenance-cold-worker-") + run_id
-    return {"record": record, "unit": worker_unit_status(unit + ".service"),
+    result = {"record": record, "unit": worker_unit_status(unit + ".service"),
             "unit_sha256": worker_unit_digest(unit + ".service"),
             "finalizer": {
                 "service": worker_unit_status(unit + "-finalize.service"),
@@ -577,6 +615,19 @@ def worker_status(run_id):
                 "service_sha256": worker_unit_digest(unit + "-finalize.service"),
                 "timer_sha256": worker_unit_digest(unit + "-finalize.timer"),
             }}
+    if PROFILE == "worker1":
+        name = unit + "-boot.service"
+        path = Path("/etc/systemd/system") / name
+        if path.exists() or path.is_symlink():
+            meta = path.lstat()
+            require(stat.S_ISREG(meta.st_mode) and meta.st_uid == 0 and stat.S_IMODE(meta.st_mode) == 0o644,
+                    "Persistent boot proof unit ownership drift")
+        proof = boot_proof_path(run_id)
+        result["boot_proof"] = cold_public(proof) if proof.exists() or proof.is_symlink() else None
+        result["boot_unit"] = worker_unit_status(name)
+        result["boot_unit_sha256"] = digest(path) if path.exists() else None
+        result["boot_unit_enabled"] = command(["systemctl", "show", name, "-p", "UnitFileState", "--value"]) == "enabled"
+    return result
 
 
 def worker_cgroup_empty(unit, native):
@@ -735,7 +786,6 @@ def cold_standby(run_id):
 
 def cold_worker_register(payload):
     transport, files = read_transport(payload)
-    require_activation()
     run_id = payload["run_id"]
     directory = cold_path("/var/lib/node-maintenance-cold-worker") / run_id
     directory.parent.mkdir(mode=0o700, exist_ok=True)
@@ -788,7 +838,16 @@ def start_worker_standby(directory, contract, cold):
             output.write(value)
             output.flush()
             os.fsync(output.fileno())
+    if PROFILE == "worker1":
+        name = cold.worker_boot_unit_name(contract)
+        with (Path("/etc/systemd/system") / name).open("x") as output:
+            os.fchmod(output.fileno(), 0o644)
+            output.write(cold.worker_boot_unit(contract))
+            output.flush()
+            os.fsync(output.fileno())
     command(["systemctl", "daemon-reload"])
+    if PROFILE == "worker1":
+        command(["systemctl", "enable", cold.worker_boot_unit_name(contract)])
     command(["systemctl", "start", unit.removesuffix(".service") + "-finalize.timer"])
     command(["systemctl", "start", unit.removesuffix(".service") + "-finalize.service"])
     cold.worker_finalizer_ready(worker_status(run_id), contract, time.time())
@@ -807,7 +866,6 @@ def start_worker_standby(directory, contract, cold):
 def cold_register(payload):
     require(socket.gethostname() == "rishik-controller", "Cold guard belongs only on the existing controller")
     transport, files = read_transport(payload)
-    require_activation()
     payload = {**payload, **transport}
     expected = bundle_files()
     require(set(files) == set(expected) and set(payload["plan"]["source_bindings"]) == set(expected),
@@ -908,7 +966,6 @@ def load_cold(script):
 
 
 def cold_start(c, cold, payload):
-    require_activation()
     load_peer().plan_scope(c.plan)
     def ready(state):
         c.gate(state)
@@ -945,6 +1002,8 @@ def cold_start(c, cold, payload):
             "Host/package drift before first pause")
     cold.cold_storage(c.plan, c.policy, c.api)
     cold.native_gate(c.plan, c.policy, c.api)
+    if PROFILE == "worker1":
+        c.canary_preflight()
     c.autoscaling_restored()
     def start(state):
         ready(state)
@@ -1020,14 +1079,18 @@ def main(payload):
     operation = payload["operation"]
     if PROFILE == "worker1":
         require(operation in ("audit", "cold-peer-proof", "cold-worker-status", "cold-standby",
-                              "cold-worker-finalize", "cold-status", "cold-register", "cold-worker-register",
+                              "cold-worker-finalize", "cold-worker-boot-proof", "cold-status", "cold-register", "cold-worker-register",
                               "cold-start", "cold-recover", "os", "reboot"),
                 "Unsupported future worker1 host operation")
         if operation in ("os", "reboot"):
             require(payload.get("cold_run_id") and payload.get("contract_sha256")
                     and payload.get("name") == cold_worker() and payload.get("role") == "agent",
                     "Future worker1 disruption requires the exact bound standby contract")
-            require_activation()
+    if operation == "cold-worker-boot-proof":
+        require(PROFILE == "worker1" and set(payload) == {"operation", "run_id", "cold_profile"},
+                "Boot proof accepts only its bound future worker1 run")
+        worker_boot_proof(payload["run_id"])
+        return
     if operation == "cold-peer-proof":
         require(set(payload) == {"operation", *profile_payload()}, "Peer proof takes no caller path/source/payload")
         print(json.dumps(load_peer().local_proof()))

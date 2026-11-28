@@ -1228,7 +1228,7 @@ No drain, package transaction, reboot, renewed outage window, controller
 uncordon, Kured activation or Sure migration is authorized by this cleanup.
 Fresh maintenance requires its own eligible, approved plan after both cleanups.
 
-## Future worker1 cold profile (source-only, activation held)
+## Future worker1 cold profile (source-only, native acceptance required)
 
 The shared lifecycle now has an explicit `worker1` selector, not a substitution
 of worker names in an issued worker2 plan. Future CLI entry points are:
@@ -1240,14 +1240,11 @@ python -B .github\scripts\node-maintenance.py cold-recover --profile worker1 --r
 ```
 
 These are future interfaces, **not authorization or instructions to execute
-maintenance now**. `cold-apply`, controller/worker registration, executor start
-and worker OS/reboot execution are currently source-hard-held. Removing a
-blocker from plan JSON or changing a payload flag cannot release that hold.
-The missing coupling is a reviewed, source-bound **post-boot native AppArmor
-canary producer**. Without it, the existing autonomous recovery lifecycle
-would have to wait for new manual evidence after reboot. Integrate and genuinely
-validate that producer before removing the source hold; there is no
-configuration switch or fallback that grants readiness.
+maintenance now**. The post-boot producer is integrated, replacing the former
+unconditional source hold. Activation still requires independent native
+source/admission/host acceptance, new peer setup, a fresh exact approved plan,
+and every ordinary maintenance safeguard. Changing plan JSON, manufacturing a
+receipt or reusing a kernel38 canary never supplies those gates.
 
 Worker1 plans use `schema: node-maintenance-cold-v2`,
 `cold_profile: worker1`, `worker_only: rishik-worker1`,
@@ -1306,21 +1303,155 @@ Worker1 host reads additionally verify the canonical LF AppArmor source SHA
 `ab34529570b7c5b3002398fd1a53d3e99a49c42a06aa511d7d9dab1cfcc4a565`,
 containerd binary SHA
 `736b5acc10e84c3db4187f6df9558ba196ad4f008054263d80fb5ebd7bcf3e7b`,
-version `2.2.10-k3s1`/revision `20360565`, enabled/active AppArmor and kernel
-profile enforcement. The candidate binary path is the RKE2
+version `2.2.10-k3s1`/revision `20360565`, and enabled/active AppArmor. The
+non-root restricted audit does not read root-only kernel profile state.
+The existing root worker registration/standby/OS audit additionally requires
+actual kernel enforcement before disruption; no new root peer read is granted.
+The candidate binary path is the RKE2
 `data/current/bin/containerd` path and requires genuine native validation.
 No controller repair or runtime/profile fallback is authorized.
 
-The independent native producer must supply a root-owned regular mode-0444
-receipt at `/var/lib/node-maintenance-worker1-cold-apparmor/<actual-boot-id>.json`.
-The receipt directory must itself be root-owned, nonsymlink mode-0755.
-Its proposed `worker1-apparmor-native-v1` schema contains `node`, `boot_id`,
-`kernel`, `binding` (the five fields in `worker1_cold.apparmor`), `verified_epoch`,
-`uid: 70`, and true `self_signal`, `protected_read_denied`, `no_storage`,
-`no_token`. A kernel38 receipt cannot satisfy a new kernel44 boot. These fields
-describe genuinely executed canaries, **not values to manufacture**. The
-confirmed original-boot kernel38 repair/canaries do not establish kernel44
-reproduction, post-reboot acceptance or a functioning receipt producer.
+### Integrated post-boot producer and recovery contract
+
+Registration installs and enables (without `--now`) the exact root oneshot
+`node-maintenance-worker1-cold-worker-<run-id>-boot.service`. Its root-owned
+0644 fragment under `/etc/systemd/system` and enabled/inactive/unexecuted state
+are mandatory **before the first pause**. After the genuine approved kernel44
+boot it runs the staged host helper's source-bound `cold-worker-boot-proof`
+operation. This interface accepts only `operation`, `run_id`, `cold_profile`;
+the actual root unit PID, registered contract/package receipt, new boot,
+runtime/binary/profile hashes and `/sys/kernel/security/apparmor/profiles`
+enforcement must match. It fsyncs a root-owned 0444 `worker1-root-boot-v2`
+proof at `/var/lib/node-maintenance-worker1-cold-worker-status/<run-id>-boot.json`.
+Interrupted publication preserves its original epoch and rejects a different
+boot, source, symlink, ownership or clock. The existing read-only `worker-status`
+operation returns this proof and exact unit metadata; no protocol operation,
+listener, SSH/sudo privilege or credential is added.
+
+Before disruption the existing controller-native Kubernetes client must
+server-dry-run the exact credential/storage-free canary Pod. The plan's
+`post_boot_canary` binds policy, script SHA, production PostgreSQL controller
+and Ready Pod UIDs, and its actual immutable image ID (including any child
+manifest digest). The image is the current pinned PostgreSQL18 Alpine image
+already reviewed in Sure's chart. After reboot, while worker1 remains cordoned,
+the controller persists a unique attempt intent before creating one bare
+`kube-system/nmc-w1-aa-<nonce>` Pod. It uses ordinary scheduling with only the
+cordon and explicit standard 300-second not-ready/unreachable tolerations,
+never `nodeName` or preemption. The Pod has a 90-second active deadline,
+100m/64Mi limits, no volumes/env/service links/token, no host namespaces,
+read-only rootfs, RuntimeDefault seccomp/AppArmor, and only SETUID/SETGID
+capabilities for `gosu 70:70`.
+
+The actual confined shell must prove UID70 and its enforced profile, trap and
+send USR1 to itself, and genuinely receive permission denial when reading
+`/proc/kcore`. A missing file, a successful protected read, a different image
+ID/node/UID, restart, nonzero exit, stale UTC timestamp or wrong nonce fails.
+Native source/runtime/kubelet/new-boot proof is rechecked around the outcome.
+Creation/observation is bounded to 180 seconds. Only the controlled marker is
+read, not arbitrary application logs. The original create-response Pod UID is
+durably bound; cleanup uses a normal 10-second grace DELETE with both UID and
+fresh resourceVersion preconditions and verifies absence within 60 seconds.
+No force deletion or workload/PDB bypass is introduced.
+
+The controller journal then records `worker1-postboot-apparmor-v2`, binding
+source/run/step/node/new boot/kernel/raw runtime/profile/root-proof SHA,
+actual image/Pod UID/nonce/spec SHA, actual start/finish/verification epochs,
+RuntimeDefault/UID70/self-signal/denial and verified owned cleanup.
+Host-return proof includes its SHA. Both ordinary host completion and
+independent recovery require it **before uncordon or backend warmup** on a new
+boot. Recovery on the original boot remains usable without pretending that
+kernel44 proof exists. An observed successful outcome can resume interrupted
+UID cleanup without recreating the Pod or resetting its clock; subsequent
+restoration reuses only the same run/new-boot receipt with fresh raw native
+scope checks. A failed canary stays failed even after cleanup. A lost create
+response with no committed original UID never adopts/deletes a same-name Pod;
+retain the bounded object and require independent original UID/audit proof,
+not a success-shaped retry. Terminal future peer cleanup verifies all six
+registered private worker sources, source-exact boot fragment and quiescent
+PIDs/jobs/cgroup, then disables/removes only this new boot unit. Technical
+proofs and original sources remain retained.
+
+The supplied worker1 baseline is confirmed **only as baseline**: repair
+EXIT0 `1795854398.2829409`, actual postactivation RuntimeDefault/gosu70/
+self-signal/protected-denial and UID cleanup `1795854608.731331`,
+final enforced profile/root/kernel38 proof `1795854636`, cluster/Plex200
+acceptance `1795854697`. None is a kernel44 or new-run receipt.
+
+### Nonsecret canonical bundle and native validation
+
+`node-config\maintenance\worker1-source.sha256` lists the six deployment
+members and six directly coupled test/support files, hashed from canonical
+Git LF bytes. It excludes credentials, kubeconfigs, Secrets, application data,
+issued journals and backups. The two fixed-scope recovery helpers are included
+**only because their test modules import them**; never execute or repurpose
+their issued helper CLIs for worker1. No additional AppArmor repair source or
+controller repair is authorized. Windows CRLF checkout bytes are not Git LF
+bytes: extract the listed files with `core.autocrlf=false`, or directly from
+Git blobs, and verify the manifest before staging. Do not normalize an issued
+bundle or receipt.
+
+On a separately authorized **isolated Linux-root test checkout** rooted at
+`/var/lib/node-maintenance-source-validation/worker1`, with exactly that
+canonical bundle (these tests do not connect to the cluster):
+
+```sh
+cd /var/lib/node-maintenance-source-validation/worker1
+test "$(id -u)" = 0
+mkdir -p .validation-scratch
+export TMPDIR="$PWD/.validation-scratch"
+export TMP="$TMPDIR" TEMP="$TMPDIR"
+sha256sum -c node-config/maintenance/worker1-source.sha256
+python3 -I -B .github/scripts/test-node-maintenance-cold.py Worker1Tests
+python3 -I -B .github/scripts/test-node-maintenance.py
+```
+
+After fresh authorization, registration, actual maintenance/new kernel44 boot
+and genuine native gates, the integrated executor/guard runs the producer
+automatically. Its narrowly scoped controller-root resume/validation CLI is:
+
+```sh
+RUN='<actual-new-bound-32-hex-run-id>'
+R=/var/lib/node-maintenance-worker1-cold/$RUN
+/usr/bin/python3 -I -B "$R/.github/scripts/node-maintenance-cold.py" postboot-canary --profile worker1 --directory "$R"
+```
+
+This is not a standalone probe or instruction to execute maintenance now.
+It loads only the existing source-bound root journal on the original controller
+and uses `/var/lib/rancher/rke2/bin/kubectl` with the existing in-place root
+client configuration; no export or replacement is supported. Actual Linux
+filesystem/systemd/source acceptance, server admission of the exact Pod,
+kernel44 runtime confinement/gosu/signal/denial, scheduling/ordinary cleanup,
+fresh physical two-copy/native Longhorn/PDB recovery and Plex acceptance remain
+external gates. Source mocks never establish them; encrypted off-node backup
+verification still is not database restore acceptance.
+
+Windows skips exactly the following existing genuine filesystem tests.
+`RecoveryPermissionTests` (14) requires **“Actual POSIX root ownership/umask
+filesystem required; no permission mocks”**:
+
+- `test_real_created_directory_interruption_retries_without_chmod_or_clock_reset`
+- `test_real_foreign_directory_modes_contents_and_symlink_are_never_repaired`
+- `test_real_old_0644_controller_mutexes_serialize_with_original_source_without_changes`
+- `test_real_old_mutex_inode_replacement_and_nonprivate_directory_rejected`
+- `test_real_old_mutex_unsafe_mode_owner_type_link_and_missing_identity_rejected`
+- `test_real_pre_actuation_revision_preserves_old_bytes_modes_and_clock_floor`
+- `test_real_restrictive_umask_creates_exact_guard_directory_and_restores_mask`
+- `test_real_revision_clock_replace_interruption_resumes_without_permission_mocks`
+- `test_real_revision_double_interruption_after_promotion_keeps_higher_inode`
+- `test_real_revision_double_interruption_before_directory_sync_keeps_higher_inode`
+- `test_real_revision_double_interruption_before_promotion_keeps_higher_inode`
+- `test_real_revision_foreign_clock_during_durability_reproof_is_retained_without_promotion`
+- `test_real_revision_foreign_pending_mode_owner_link_type_and_inode_are_retained`
+- `test_real_revision_helper_replace_interruption_resumes_without_permission_mocks`
+
+`NativeCheckpointTests.test_real_pending_clock_promotion_preserves_inode_through_two_interruptions`
+(one) requires **“Actual isolated Linux-root filesystem acceptance”**.
+Both class decorators require POSIX and actual `geteuid()==0`. Run the aggregate
+above on genuine isolated Linux root, not by overriding platform/UID checks.
+
+Canonical-bundle Windows validation: `Worker1Tests` **25 passed**; aggregate
+**284 run, 269 passed, 15 skipped**. These are source/contract simulations,
+not execution of the native boot unit or Kubernetes canary.
 
 Default worker2 CLI, v1 peer pairing/protocol, one-copy salvage quarantine and
 issued clocks remain separate. Operation timing retains NULL deadlines;

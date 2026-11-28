@@ -131,6 +131,9 @@ class MemoryJournal:
     def recovery(self, callback):
         return callback()
 
+    def canary(self, callback):
+        return callback()
+
 
 class FakeAPI:
     """Simulated API controllers actually undo unsafe ordering in this fixture."""
@@ -315,7 +318,34 @@ class FakeAPI:
     def worker_status(self, policy, run_id):
         # Reads never invent an acknowledgment from controller revocation.
         return {"record": self.worker.read(), "unit": copy.deepcopy(self.worker_native),
-                "unit_sha256": self.worker_unit_sha256, "finalizer": copy.deepcopy(self.finalizer)}
+                "unit_sha256": self.worker_unit_sha256, "finalizer": copy.deepcopy(self.finalizer),
+                **copy.deepcopy(getattr(self, "boot_status", {}))}
+
+    def canary_write(self, operation, value, namespace, name=None, dry_run=False):
+        self.events.append(("canary", operation, copy.deepcopy(value), dry_run))
+        if operation == "delete":
+            pod = self.get("pods", namespace, name)
+            if pod["metadata"]["uid"] != value["preconditions"]["uid"]:
+                raise RuntimeError("UID precondition conflict")
+            self.resources["pods"].remove(pod)
+            return {"kind": "Status", "status": "Success"}
+        pod = copy.deepcopy(value)
+        pod["metadata"].update(uid="created-" + pod["metadata"]["name"], resourceVersion="1")
+        if dry_run:
+            return pod
+        pod["spec"]["nodeName"] = self.cold.WORKER
+        start = self.journal.read()["apparmor_canary"]["started_epoch"]
+        stamps = [self.cold.datetime.datetime.fromtimestamp(start + delta, self.cold.datetime.timezone.utc).isoformat()
+                  for delta in (0.01, 0.02)]
+        pod["status"] = {"phase": "Succeeded", "containerStatuses": [{
+            "name": "canary", "imageID": self.plan["post_boot_canary"]["image_id"], "restartCount": 0,
+            "state": {"terminated": {"exitCode": 0, "startedAt": stamps[0], "finishedAt": stamps[1]}}}]}
+        self.add("pods", pod)
+        return copy.deepcopy(pod)
+
+    def canary_log(self, name):
+        attempt = name.removeprefix("nmc-w1-aa-")
+        return "NMCW1:" + attempt + ":RuntimeDefault:UID70:SELF-SIGNAL:PROTECTED-READ-DENIED"
 
 
 def fixture(hpa_behavior=None, handler_suspend=False, timing="bounded", source=None):
@@ -333,6 +363,8 @@ def fixture(hpa_behavior=None, handler_suspend=False, timing="bounded", source=N
             kind = "StatefulSet" if name in sts else "Deployment"
             count = 0 if name == "paperless-paperless-ngx" else 1
             d = controller(ns, name, kind, count)
+            if c.h.PROFILE == "worker1" and name == "sure-finance-maybe-finance-postgresql":
+                d["spec"]["template"]["spec"]["containers"] = [{"name": "postgresql", "image": c.CANARY_POLICY["image"]}]
             if name.startswith(("prometheus-kube-", "alertmanager-kube-")):
                 parent_kind = "Prometheus" if name.startswith("prometheus-") else "Alertmanager"
                 parent = api.add(c.RESOURCES[parent_kind], obj(parent_kind, ns, name.removeprefix(parent_kind.lower() + "-"), {}))
@@ -340,6 +372,9 @@ def fixture(hpa_behavior=None, handler_suspend=False, timing="bounded", source=N
                                                      "uid": parent["metadata"]["uid"], "controller": True}]
             api.add(c.RESOURCES[kind], d)
             p, rs = pod_for(d, c.WORKER if len(name) % 2 else c.PEER, "-original")
+            if c.h.PROFILE == "worker1" and name == "sure-finance-maybe-finance-postgresql":
+                p["status"]["containerStatuses"] = [{
+                    "name": "postgresql", "imageID": "docker.io/library/postgres@sha256:" + "a" * 64}]
             if count:
                 api.add("pods", p)
             if kind == "Deployment":
@@ -625,6 +660,12 @@ def fixture(hpa_behavior=None, handler_suspend=False, timing="bounded", source=N
         "service_sha256": c.sha(finalizer_units[unit + "-finalize.service"].encode()),
         "timer_sha256": c.sha(finalizer_units[unit + "-finalize.timer"].encode()),
     }
+    if c.h.PROFILE == "worker1":
+        api.boot_status = {"boot_proof": None, "boot_unit_enabled": True,
+                           "boot_unit_sha256": c.sha(c.worker_boot_unit(contract).encode()),
+                           "boot_unit": {"LoadState": "loaded", "ActiveState": "inactive", "User": "root",
+                                         "Job": "0", "MainPID": "0", "ControlPID": "0",
+                                         "FragmentPath": "/etc/systemd/system/" + c.worker_boot_unit_name(contract)}}
     return policy, api, plan, approval, api.journal
 
 
@@ -3718,8 +3759,7 @@ class Worker1Tests(unittest.TestCase):
                 self.api.items("engines.longhorn.io"), self.api.items("replicas.longhorn.io"))
 
     def test_explicit_selector_and_scopes_never_fall_back_to_worker2_or_fleet(self):
-        with self.assertRaisesRegex(RuntimeError, "unresolved"):
-            self.c.check_plan(self.plan, self.approval, self.policy, self.api)
+        self.assertFalse(self.plan["blockers"])
         for field, value in (("action", "worker2-os-cold"), ("worker2_only", True),
                              ("worker_only", "rishik-worker2"), ("cold_profile", "worker2"),
                              ("schema", "node-maintenance-cold-v1"), ("release", {"version": "v1.36.6+rke2r1"}),
@@ -3741,7 +3781,6 @@ class Worker1Tests(unittest.TestCase):
         fresh["bindings"]["rishik-worker1"]["pending_packages"] = ["changed"]
         with patch.object(self.c.sys, "stdin", SimpleNamespace(isatty=lambda: True)), \
                 patch.object(self.c.sys, "stdout", SimpleNamespace(isatty=lambda: True)), \
-                patch.object(self.c.h, "activation_problem", return_value=None), \
                 patch.object(self.c, "check_plan"), patch.object(self.c, "build_plan", return_value=fresh), \
                 patch.object(self.c.m, "kube") as kube, patch.object(self.c.m, "remote") as remote:
             with self.assertRaisesRegex(RuntimeError, "Fresh exact"):
@@ -3900,32 +3939,252 @@ class Worker1Tests(unittest.TestCase):
             self.c.h.main({"operation": "os", "cold_profile": "worker1", "name": "rishik-worker1"})
         audit.assert_not_called()
 
-    def test_worker1_activation_is_held_before_transport_lock_or_disruption(self):
-        self.assertIn(self.c.h.activation_problem(), self.plan["blockers"])
-        with patch.object(self.c.m, "kube") as kube, patch.object(self.c.m, "remote") as remote:
-            with self.assertRaisesRegex(RuntimeError, "post-boot AppArmor canary producer"):
-                self.c.apply(self.plan, self.approval, self.policy, "/off-node", True)
-            kube.assert_not_called()
-            remote.assert_not_called()
-        with patch.object(self.c.h, "load_peer") as peer:
-            with self.assertRaisesRegex(RuntimeError, "activation held"):
-                self.c.h.cold_start(None, None, {})
-            peer.assert_not_called()
+    def postboot_coordinator(self):
+        self.clock = time.time()
+        def now():
+            self.clock += 1
+            return self.clock
+        state = self.journal.read()
+        receipt = {"contract_sha256": state["worker_contract_sha256"], "completed_epoch": self.clock + 0.001,
+                   "run_id": state["host_step_id"], "name": self.c.WORKER, "operation": "os",
+                   "old_boot_id": self.plan["bindings"][self.c.WORKER]["boot_id"], "expected_kernel": self.policy["kernel"],
+                   "headless": True, "package_removals": False}
+        state.update(host_started=True, host_started_epoch=self.clock, host_packages_complete=True, host_receipt=receipt)
+        self.journal.write(state)
+        self.api.worker.state.update(phase="packages-complete", receipt=receipt)
+        self.api.host_boot = "new-worker1-boot"
+        node = self.api.get("nodes", name=self.c.WORKER)
+        node["spec"]["unschedulable"] = True
+        node["status"]["nodeInfo"].update(bootID=self.api.host_boot, kernelVersion=self.policy["kernel"],
+            containerRuntimeVersion="containerd://" + self.c.h.apparmor_binding()["containerd_version"])
+        self.api.boot_status["boot_proof"] = {
+            "schema": "worker1-root-boot-v2", "node": self.c.WORKER, "boot_id": self.api.host_boot,
+            "kernel": self.policy["kernel"], "binding": self.c.h.apparmor_binding(), "enforced": True,
+            "verified_epoch": self.clock + 0.002, "contract_sha256": state["worker_contract_sha256"],
+            **{k: state["worker_contract"][k] for k in ("run_id", "host_step_id", "plan_sha256", "source_bindings")}}
+        return self.c.Coordinator(self.plan, self.approval, self.policy, self.journal, self.api, now=now)
 
-    def test_native_apparmor_evidence_is_boot_kernel_runtime_and_denial_bound(self):
-        host = self.c.h
-        proof = {"schema": "worker1-apparmor-native-v1", "node": "rishik-worker1",
-                 "boot_id": "original", "kernel": "7.0.0-38-generic", "binding": host.apparmor_binding(),
-                 "uid": 70, "self_signal": True, "protected_read_denied": True,
-                 "no_storage": True, "no_token": True, "verified_epoch": time.time()}
-        host.apparmor_evidence(proof, "original", "7.0.0-38-generic")
-        for boot, kernel in (("new-boot", proof["kernel"]), (proof["boot_id"], "7.0.0-44-generic")):
-            with self.assertRaises(RuntimeError):
-                host.apparmor_evidence(proof, boot, kernel)
-        for field, value in (("protected_read_denied", False), ("self_signal", False), ("no_storage", False),
-                             ("uid", 0), ("binding", {**proof["binding"], "containerd_revision": "changed"})):
+    def test_native_producer_binds_new_boot_outcome_and_actual_uid_cleanup(self):
+        coordinator = self.postboot_coordinator()
+        host = self.api.host_audit(self.policy, self.c.WORKER)
+        with self.api_reads(), patch.object(self.c.time, "sleep"):
+            result = coordinator.ensure_postboot_canary(host)
+            self.assertEqual(coordinator.host_return_proof(self.journal.read(), host)["canary_sha256"],
+                             self.c.sha(self.c.canonical(result)))
+            self.assertEqual(coordinator.ensure_postboot_canary(host), result)
+        self.assertEqual(result["schema"], "worker1-postboot-apparmor-v2")
+        operations = [e for e in self.api.events if e[0] == "canary"]
+        self.assertEqual([e[1] for e in operations], ["create", "delete"])
+        self.assertEqual(operations[-1][2]["preconditions"]["uid"], result["pod_uid"])
+        self.assertEqual(operations[-1][2]["gracePeriodSeconds"], 10)
+        self.assertEqual(self.journal.read()["apparmor_canary"]["phase"], "complete")
+
+    def test_preflight_rejects_admission_storage_or_confinement_injection_before_disruption(self):
+        coordinator = self.c.Coordinator(self.plan, self.approval, self.policy, self.journal, self.api)
+        with self.api_reads():
+            coordinator.canary_preflight()
+            create = self.api.canary_write
+            def injected(*args, **kwargs):
+                pod = create(*args, **kwargs)
+                pod["spec"]["volumes"] = [{"name": "injected", "emptyDir": {}}]
+                return pod
+            with patch.object(self.api, "canary_write", side_effect=injected), self.assertRaisesRegex(RuntimeError, "scope drift"):
+                coordinator.canary_preflight()
+        self.assertFalse(any(e[0] == "canary" and not e[-1] for e in self.api.events))
+
+    def test_boot_producer_must_be_enabled_exact_and_unexecuted_before_pause(self):
+        contract = self.journal.read()["worker_contract"]
+        original = copy.deepcopy(self.api.boot_status)
+        for field, value in (("boot_unit_enabled", False), ("boot_unit_sha256", "0" * 64),
+                             ("boot_proof", {"boot_id": "kernel38"})):
+            with self.subTest(field=field), self.assertRaisesRegex(RuntimeError, "boot producer"):
+                self.c.worker_ready({**self.api.worker_status(self.policy, contract["run_id"]), field: value}, contract, time.time())
+        self.api.boot_status = original
+
+    def test_native_api_omitted_false_fields_never_normalize_true_or_injected_credentials(self):
+        manifest = self.c.canary_manifest(self.plan, self.journal.read(), "8" * 32)
+        pod = copy.deepcopy(manifest)
+        pod["metadata"]["uid"] = "native-uid"
+        for field in ("hostNetwork", "hostPID", "hostIPC"):
+            del pod["spec"][field]
+        for field in ("stdin", "stdinOnce", "tty"):
+            del pod["spec"]["containers"][0][field]
+        self.c.canary_pod_scope(pod, manifest, "native-uid")
+        for field in ("hostNetwork", "hostPID", "hostIPC", "automountServiceAccountToken"):
+            changed = copy.deepcopy(pod)
+            changed["spec"][field] = True
             with self.subTest(field=field), self.assertRaises(RuntimeError):
-                host.apparmor_evidence({**proof, field: value}, proof["boot_id"], proof["kernel"])
+                self.c.canary_pod_scope(changed, manifest, "native-uid")
+        changed = copy.deepcopy(pod)
+        changed["spec"]["containers"][0]["env"] = [{"name": "injected", "value": "nonsecret-fixture"}]
+        with self.assertRaises(RuntimeError):
+            self.c.canary_pod_scope(changed, manifest, "native-uid")
+
+    def test_native_root_proof_rejects_original_boot_runtime_scope_clock_and_unit_drift(self):
+        coordinator = self.postboot_coordinator()
+        host = self.api.host_audit(self.policy, self.c.WORKER)
+        original = copy.deepcopy(self.api.boot_status)
+        mutations = (("boot_id", self.plan["bindings"][self.c.WORKER]["boot_id"]),
+                     ("kernel", "7.0.0-38-generic"), ("run_id", "0" * 32),
+                     ("host_step_id", "0" * 32), ("binding", {}),
+                     ("source_bindings", {}), ("enforced", False), ("verified_epoch", self.clock + 10000))
+        for field, value in mutations:
+            self.api.boot_status = copy.deepcopy(original)
+            self.api.boot_status["boot_proof"][field] = value
+            with self.subTest(field=field), self.api_reads(), self.assertRaises(RuntimeError):
+                coordinator.ensure_postboot_canary(host)
+        self.api.boot_status = copy.deepcopy(original)
+        self.api.boot_status["boot_unit"]["ActiveState"] = "failed"
+        with self.api_reads(), self.assertRaises(RuntimeError):
+            coordinator.ensure_postboot_canary(host)
+        self.assertFalse(any(e[0] == "canary" for e in self.api.events))
+
+    def test_failed_signal_denial_image_or_timestamp_never_become_success_after_cleanup(self):
+        for mutation in ("signal", "denial", "image", "timestamp", "exit", "restart", "node", "storage"):
+            with self.subTest(mutation=mutation):
+                self.setUp()
+                coordinator = self.postboot_coordinator()
+                host = self.api.host_audit(self.policy, self.c.WORKER)
+                create = self.api.canary_write
+                def changed(operation, *args, **kwargs):
+                    result = create(operation, *args, **kwargs)
+                    if operation == "create" and not kwargs.get("dry_run"):
+                        pod = self.api.get("pods", "kube-system", result["metadata"]["name"])
+                        status = pod["status"]["containerStatuses"][0]
+                        if mutation == "image":
+                            status["imageID"] = "foreign"
+                        elif mutation == "timestamp":
+                            status["state"]["terminated"]["startedAt"] = "2026-01-01T00:00:00Z"
+                        elif mutation == "exit":
+                            status["state"]["terminated"]["exitCode"] = 41
+                        elif mutation == "restart":
+                            status["restartCount"] = 1
+                        elif mutation == "node":
+                            pod["spec"]["nodeName"] = self.c.PEER
+                        elif mutation == "storage":
+                            pod["spec"]["volumes"] = [{"name": "unexpected", "emptyDir": {}}]
+                    return result
+                marker = ("NMCW1:wrong:RuntimeDefault:UID70:SELF-SIGNAL:PROTECTED-READ-DENIED"
+                          if mutation == "signal" else "PROTECTED-READ-SUCCEEDED")
+                with self.api_reads(), patch.object(self.c.time, "sleep"), \
+                        patch.object(self.api, "canary_write", side_effect=changed), \
+                        patch.object(self.api, "canary_log", side_effect=(
+                            lambda name: marker if mutation in ("signal", "denial") else FakeAPI.canary_log(self.api, name))):
+                    with self.assertRaises(RuntimeError):
+                        coordinator.ensure_postboot_canary(host)
+                    with self.assertRaisesRegex(RuntimeError, "never substitute"):
+                        coordinator.ensure_postboot_canary(host)
+                attempt = self.journal.read()["apparmor_canary"]
+                self.assertEqual(attempt["phase"], "failed")
+                self.assertTrue(attempt["cleanup"]["uid_precondition"])
+                self.assertFalse(attempt.get("result"))
+
+    def test_ambiguous_creation_does_not_adopt_or_delete_an_uncommitted_uid(self):
+        coordinator = self.postboot_coordinator()
+        host = self.api.host_audit(self.policy, self.c.WORKER)
+        create = self.api.canary_write
+        def lost(*args, **kwargs):
+            create(*args, **kwargs)
+            raise RuntimeError("Lost native creation response")
+        with self.api_reads(), patch.object(self.api, "canary_write", side_effect=lost), self.assertRaises(RuntimeError):
+            coordinator.ensure_postboot_canary(host)
+        with self.api_reads(), self.assertRaisesRegex(RuntimeError, "do not adopt"):
+            coordinator.ensure_postboot_canary(host)
+        self.assertIsNone(self.journal.read()["apparmor_canary"]["pod_uid"])
+        self.assertEqual([e[1] for e in self.api.events if e[0] == "canary"], ["create"])
+
+    def test_interrupted_owned_cleanup_resumes_without_recreating_or_resetting_outcome(self):
+        coordinator = self.postboot_coordinator()
+        host = self.api.host_audit(self.policy, self.c.WORKER)
+        delete = self.api.canary_write
+        def lost(operation, *args, **kwargs):
+            result = delete(operation, *args, **kwargs)
+            if operation == "delete":
+                raise RuntimeError("Lost native delete response")
+            return result
+        with self.api_reads(), patch.object(self.api, "canary_write", side_effect=lost), self.assertRaises(RuntimeError):
+            coordinator.ensure_postboot_canary(host)
+        attempt = self.journal.read()["apparmor_canary"]
+        with self.api_reads():
+            result = coordinator.ensure_postboot_canary(host)
+        self.assertEqual(result, attempt["result"])
+        self.assertEqual(self.journal.read()["apparmor_canary"]["started_epoch"], attempt["started_epoch"])
+        self.assertEqual([e[1] for e in self.api.events if e[0] == "canary"], ["create", "delete"])
+
+    def test_replacement_uid_and_same_name_replay_are_never_cleaned_or_accepted(self):
+        coordinator = self.postboot_coordinator()
+        host = self.api.host_audit(self.policy, self.c.WORKER)
+        def replacement(name):
+            self.api.get("pods", "kube-system", name)["metadata"]["uid"] = "replacement-uid"
+            return FakeAPI.canary_log(self.api, name)
+        with self.api_reads(), patch.object(self.api, "canary_log", side_effect=replacement), \
+                self.assertRaisesRegex(RuntimeError, "Replacement Pod"):
+            coordinator.ensure_postboot_canary(host)
+        self.assertEqual([e[1] for e in self.api.events if e[0] == "canary"], ["create"])
+
+    def test_recovery_failed_canary_blocks_before_uncordon_or_backend_warmup(self):
+        coordinator = self.postboot_coordinator()
+        self.journal.state["cordon_intent"] = True
+        with self.api_reads(), patch.object(self.api, "canary_log", return_value="SELF-SIGNAL-FAILED"), \
+                patch.object(self.c.time, "sleep"), self.assertRaisesRegex(RuntimeError, "outcome/nonce"):
+            coordinator._recover()
+        self.assertFalse(any(e[0] == "kube" and e[1][:1] == ("uncordon",) for e in self.api.events))
+        self.assertFalse(any(e[0] == "patch" for e in self.api.events))
+        self.assertFalse(self.journal.read().get("verified_host_return"))
+
+    def test_producer_boot_changed_during_observation_fails_then_uid_cleans(self):
+        coordinator = self.postboot_coordinator()
+        host = self.api.host_audit(self.policy, self.c.WORKER)
+        with self.api_reads(), patch.object(self.api, "host_audit", return_value={**host, "boot_id": "second-boot"}), \
+                patch.object(self.c.time, "sleep"), self.assertRaises(RuntimeError):
+            coordinator.ensure_postboot_canary(host)
+        attempt = self.journal.read()["apparmor_canary"]
+        self.assertEqual(attempt["phase"], "failed")
+        self.assertTrue(attempt["cleanup"]["absent"])
+
+    def test_controller_native_create_and_cleanup_use_original_client_and_uid_preconditions(self):
+        native = self.c.API()
+        native.kubectl_command = ["/var/lib/rancher/rke2/bin/kubectl", "--kubeconfig", "/etc/rancher/rke2/rke2.yaml"]
+        manifest = self.c.canary_manifest(self.plan, self.journal.read(), "9" * 32)
+        result = SimpleNamespace(returncode=0, stdout='{"kind":"Status","status":"Success"}')
+        options = {"apiVersion": "v1", "kind": "DeleteOptions", "gracePeriodSeconds": 10,
+                   "preconditions": {"uid": "original-pod", "resourceVersion": "1"}}
+        with patch.object(self.c.subprocess, "run", return_value=result) as run:
+            native.canary_write("create", manifest, "kube-system", dry_run=True)
+            self.assertEqual(run.call_args.args[0][:3], native.kubectl_command)
+            self.assertIn("--dry-run=server", run.call_args.args[0])
+            native.canary_write("delete", options, "kube-system", manifest["metadata"]["name"])
+            self.assertIn("--raw=/api/v1/namespaces/kube-system/pods/" + manifest["metadata"]["name"], run.call_args.args[0])
+            self.assertEqual(json.loads(run.call_args.kwargs["input"]), options)
+            for namespace, name in (("media", manifest["metadata"]["name"]), ("kube-system", "foreign-pod")):
+                with self.assertRaises(RuntimeError):
+                    native.canary_write("delete", options, namespace, name)
+
+    def test_terminal_boot_cleanup_rejects_active_queued_missing_or_foreign_native_units(self):
+        unit = self.api.boot_status["boot_unit"]
+        path = unit["FragmentPath"]
+        self.peer.boot_unit_quiescent(unit, path)
+        for field, value in (("LoadState", "not-found"), ("ActiveState", "active"), ("MainPID", "42"),
+                             ("ControlPID", "42"), ("Job", "queued"), ("User", "rishik"),
+                             ("FragmentPath", "/run/systemd/system/foreign.service")):
+            with self.subTest(field=field), self.assertRaisesRegex(RuntimeError, "retain channel"):
+                self.peer.boot_unit_quiescent({**unit, field: value}, path)
+
+    def test_succeeded_but_stale_canary_is_not_accepted_and_is_uid_cleaned(self):
+        coordinator = self.postboot_coordinator()
+        host = self.api.host_audit(self.policy, self.c.WORKER)
+        create = self.api.canary_write
+        def stale(operation, *args, **kwargs):
+            result = create(operation, *args, **kwargs)
+            if operation == "create":
+                self.clock += self.c.CANARY_POLICY["maximum_seconds"] + 1
+            return result
+        with self.api_reads(), patch.object(self.api, "canary_write", side_effect=stale), \
+                patch.object(self.c.time, "sleep"), self.assertRaisesRegex(RuntimeError, "deadline"):
+            coordinator.ensure_postboot_canary(host)
+        attempt = self.journal.read()["apparmor_canary"]
+        self.assertEqual(attempt["phase"], "failed")
+        self.assertTrue(attempt["cleanup"]["absent"])
 
     def test_host_return_and_recovery_never_accept_missing_signal_protection(self):
         coordinator = self.c.Coordinator(self.plan, self.approval, self.policy, self.journal, self.api)
@@ -3934,7 +4193,8 @@ class Worker1Tests(unittest.TestCase):
             "contract_sha256": state["worker_contract_sha256"]})
         host = {"name": self.c.WORKER, "boot_id": "new-boot", "kernel": self.policy["kernel"],
                 "default_target": "multi-user.target", "apparmor": self.c.h.apparmor_binding()}
-        coordinator.host_return_proof(state, host)
+        with self.assertRaisesRegex(RuntimeError, "canary"):
+            coordinator.host_return_proof(state, host)
         for wrong in ({**host, "name": "rishik-worker2"}, {**host, "apparmor": None},
                       {**host, "boot_id": self.plan["bindings"][self.c.WORKER]["boot_id"]}):
             with self.assertRaises(RuntimeError):
