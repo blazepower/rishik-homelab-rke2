@@ -680,6 +680,7 @@ def boot_proof_gate(plan, state, host, worker, now):
                     for k in ("run_id", "host_step_id", "plan_sha256", "source_bindings"))
             and proof.get("contract_sha256") == state["worker_contract_sha256"]
             and proof.get("binding") == h.apparmor_binding() and proof.get("enforced") is True
+            and proof.get("profile_raw_sha256") == h.apparmor_binding()["profile_raw_sha256"]
             and state["host_receipt"]["completed_epoch"] <= proof["verified_epoch"] <= now,
             "Fresh run/source/new-kernel-bound root boot enforcement proof required")
     require(worker.get("boot_unit_enabled") is True

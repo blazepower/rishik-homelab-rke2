@@ -27,9 +27,12 @@
     "apparmor": {
       "source_commit": "3b779c2a268e28c1290f0376af3c7d41cb3c05e9",
       "profile_sha256": "ab34529570b7c5b3002398fd1a53d3e99a49c42a06aa511d7d9dab1cfcc4a565",
-      "containerd_sha256": "736b5acc10e84c3db4187f6df9558ba196ad4f008054263d80fb5ebd7bcf3e7b",
+      "profile_raw_sha256": "736b5acc10e84c3db4187f6df9558ba196ad4f008054263d80fb5ebd7bcf3e7b",
+      "containerd_path": "/var/lib/rancher/rke2/bin/containerd",
+      "containerd_resolved_path": "/var/lib/rancher/rke2/data/v1.35.10-rke2r1-29a300f7b4f2/bin/containerd",
+      "containerd_sha256": "70a925f2baa7bb61ae5996eacfc4538ae15e1dda41b96a030a0aaa74d6885b86",
       "containerd_version": "2.2.10-k3s1",
-      "containerd_revision": "20360565"
+      "containerd_revision": "203605655a9ab5f95ef12485464f9b0ec78f634d"
     },
     "historical_volumes": {
       "pvc-4d89c9aa-74e2-4951-951b-8deec1edc4a0": {

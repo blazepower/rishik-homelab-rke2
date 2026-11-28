@@ -1299,16 +1299,30 @@ The new plan binds **current** metadata; old pre-preservation fingerprints are
 not asserted unchanged. Off-node encrypted backup verification is not a
 database restore test.
 
-Worker1 host reads additionally verify the canonical LF AppArmor source SHA
-`ab34529570b7c5b3002398fd1a53d3e99a49c42a06aa511d7d9dab1cfcc4a565`,
-containerd binary SHA
-`736b5acc10e84c3db4187f6df9558ba196ad4f008054263d80fb5ebd7bcf3e7b`,
-version `2.2.10-k3s1`/revision `20360565`, and enabled/active AppArmor. The
-non-root restricted audit does not read root-only kernel profile state.
+Worker1 host reads separately verify the canonical LF AppArmor **source** SHA
+`ab34529570b7c5b3002398fd1a53d3e99a49c42a06aa511d7d9dab1cfcc4a565`
+and the containerd **executable** SHA
+`70a925f2baa7bb61ae5996eacfc4538ae15e1dda41b96a030a0aaa74d6885b86`.
+They resolve the stable native `/var/lib/rancher/rke2/bin/containerd` path
+strictly to `/var/lib/rancher/rke2/data/v1.35.10-rke2r1-29a300f7b4f2/bin/containerd`,
+verify its regular root-owned executable metadata/hash, and require the actual
+`--version` token `v2.2.10-k3s1` and full revision
+`203605655a9ab5f95ef12485464f9b0ec78f634d` exactly. The kubelet runtime binding
+remains `containerd://2.2.10-k3s1`. Native worker1 evidence
+`1795857046.3140392` established this mapping on the original boot.
+`/var/lib/rancher/rke2/data/current/bin/containerd` does not exist; no alias,
+path fallback, revision-prefix acceptance or hash normalization is supplied.
+The non-root restricted audit also checks enabled/active AppArmor but does
+not read root-only kernel profile state.
 The existing root worker registration/standby/OS audit additionally requires
-actual kernel enforcement before disruption; no new root peer read is granted.
-The candidate binary path is the RKE2
-`data/current/bin/containerd` path and requires genuine native validation.
+actual kernel enforcement and the separately pinned loaded **raw profile** SHA
+`736b5acc10e84c3db4187f6df9558ba196ad4f008054263d80fb5ebd7bcf3e7b`.
+That value is not a containerd executable hash. The root-only reader selects
+exactly one `cri-containerd.apparmor.d` profile through
+`/sys/kernel/security/apparmor/policy/profiles/*/name`, requires its `mode`
+to be `enforce` and its entry in the loaded enforcement list, and hashes only
+that profile's `raw_data`. Missing/duplicate profiles, inaccessible raw data,
+wrong mode or either swapped digest fail closed. No new root peer read is granted.
 No controller repair or runtime/profile fallback is authorized.
 
 ### Integrated post-boot producer and recovery contract
@@ -1320,8 +1334,9 @@ are mandatory **before the first pause**. After the genuine approved kernel44
 boot it runs the staged host helper's source-bound `cold-worker-boot-proof`
 operation. This interface accepts only `operation`, `run_id`, `cold_profile`;
 the actual root unit PID, registered contract/package receipt, new boot,
-runtime/binary/profile hashes and `/sys/kernel/security/apparmor/profiles`
-enforcement must match. It fsyncs a root-owned 0444 `worker1-root-boot-v2`
+runtime/executable/source-profile hashes, actual `profile_raw_sha256` and
+`/sys/kernel/security/apparmor/profiles` enforcement must match.
+It fsyncs a root-owned 0444 `worker1-root-boot-v2`
 proof at `/var/lib/node-maintenance-worker1-cold-worker-status/<run-id>-boot.json`.
 Interrupted publication preserves its original epoch and rejects a different
 boot, source, symlink, ownership or clock. The existing read-only `worker-status`
@@ -1449,8 +1464,8 @@ filesystem required; no permission mocks”**:
 Both class decorators require POSIX and actual `geteuid()==0`. Run the aggregate
 above on genuine isolated Linux root, not by overriding platform/UID checks.
 
-Canonical-bundle Windows validation: `Worker1Tests` **25 passed**; aggregate
-**284 run, 269 passed, 15 skipped**. These are source/contract simulations,
+Canonical-bundle Windows validation: `Worker1Tests` **28 passed**; aggregate
+**287 run, 272 passed, 15 skipped**. These are source/contract simulations,
 not execution of the native boot unit or Kubernetes canary.
 
 Default worker2 CLI, v1 peer pairing/protocol, one-copy salvage quarantine and

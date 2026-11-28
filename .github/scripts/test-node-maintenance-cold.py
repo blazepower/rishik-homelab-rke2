@@ -3960,9 +3960,119 @@ class Worker1Tests(unittest.TestCase):
         self.api.boot_status["boot_proof"] = {
             "schema": "worker1-root-boot-v2", "node": self.c.WORKER, "boot_id": self.api.host_boot,
             "kernel": self.policy["kernel"], "binding": self.c.h.apparmor_binding(), "enforced": True,
+            "profile_raw_sha256": self.c.h.apparmor_binding()["profile_raw_sha256"],
             "verified_epoch": self.clock + 0.002, "contract_sha256": state["worker_contract_sha256"],
             **{k: state["worker_contract"][k] for k in ("run_id", "host_step_id", "plan_sha256", "source_bindings")}}
         return self.c.Coordinator(self.plan, self.approval, self.policy, self.journal, self.api, now=now)
+
+    @contextmanager
+    def native_executable_fixture(self):
+        host = self.c.h
+        profile, binary, resolved = MagicMock(), MagicMock(), MagicMock()
+        stable_path = "/var/lib/rancher/rke2/bin/containerd"
+        resolved_path = "/var/lib/rancher/rke2/data/v1.35.10-rke2r1-29a300f7b4f2/bin/containerd"
+        resolved.__str__.return_value = resolved_path
+        binary.resolve.return_value = resolved
+        meta = SimpleNamespace(st_mode=stat.S_IFREG | 0o755, st_uid=0)
+        profile.lstat.return_value = resolved.lstat.return_value = meta
+        binary.lstat.return_value = SimpleNamespace(st_mode=stat.S_IFLNK | 0o777, st_uid=0)
+        paths = {"/etc/apparmor.d/cri-containerd.apparmor.d": profile, stable_path: binary}
+        def native_path(path):
+            if path not in paths:
+                raise FileNotFoundError("No invented native path: " + str(path))
+            return paths[path]
+        def native_digest(path):
+            if path is profile:
+                return "ab34529570b7c5b3002398fd1a53d3e99a49c42a06aa511d7d9dab1cfcc4a565"
+            if path is resolved:
+                return "70a925f2baa7bb61ae5996eacfc4538ae15e1dda41b96a030a0aaa74d6885b86"
+            raise RuntimeError("Only the resolved actual executable may be hashed")
+        def native_command(args):
+            if args == [resolved_path, "--version"]:
+                return ("containerd github.com/containerd/containerd/v2 v2.2.10-k3s1 "
+                        "203605655a9ab5f95ef12485464f9b0ec78f634d")
+            return {"is-enabled": "enabled", "is-active": "active"}[args[1]]
+        with patch.object(host.socket, "gethostname", return_value="rishik-worker1"), \
+                patch.object(host.os, "geteuid", return_value=1000, create=True), \
+                patch.object(host, "Path", side_effect=native_path) as path, \
+                patch.object(host, "digest", side_effect=native_digest) as hashed, \
+                patch.object(host, "command", side_effect=native_command) as command, \
+                patch.object(host, "worker1_enforced_profile") as root_read:
+            yield SimpleNamespace(binary=binary, resolved=resolved, path=path, hashed=hashed,
+                                  command=command, root_read=root_read)
+
+    def test_native_executable_uses_real_stable_link_not_missing_current_alias_or_profile_hash(self):
+        with self.native_executable_fixture() as native:
+            self.assertEqual(self.c.h.worker1_apparmor_audit(), self.policy["worker1_cold"]["apparmor"])
+            native.binary.resolve.assert_called_once_with(strict=True)
+            native.root_read.assert_not_called()
+            self.assertIn(native.resolved, [args.args[0] for args in native.hashed.call_args_list])
+            wrong = {**self.c.h.apparmor_binding(), "containerd_sha256":
+                     "736b5acc10e84c3db4187f6df9558ba196ad4f008054263d80fb5ebd7bcf3e7b"}
+            with patch.object(self.c.h, "apparmor_binding", return_value=wrong), \
+                    self.assertRaisesRegex(RuntimeError, "executable drift"):
+                self.c.h.worker1_apparmor_audit()
+            native.binary.resolve.side_effect = FileNotFoundError("Stable executable missing")
+            with self.assertRaises(FileNotFoundError):
+                self.c.h.worker1_apparmor_audit()
+            self.assertNotIn("/var/lib/rancher/rke2/data/current/bin/containerd",
+                             [args.args[0] for args in native.path.call_args_list])
+
+    def test_native_executable_rejects_other_resolved_target_hash_version_or_revision(self):
+        with self.native_executable_fixture() as native:
+            for output in (
+                "containerd github.com/containerd/containerd/v2 2.2.10-k3s1 203605655a9ab5f95ef12485464f9b0ec78f634d",
+                "containerd github.com/containerd/containerd/v2 v2.2.11-k3s1 203605655a9ab5f95ef12485464f9b0ec78f634d",
+                "containerd github.com/containerd/containerd/v2 v2.2.10-k3s1 20360565",
+                "containerd github.com/containerd/containerd/v2 v2.2.10-k3s1 203605655a9ab5f95ef12485464f9b0ec78f634d00"):
+                with self.subTest(output=output), patch.object(self.c.h, "command", return_value=output), \
+                        self.assertRaisesRegex(RuntimeError, "version-bound"):
+                    self.c.h.worker1_apparmor_audit()
+            native.resolved.__str__.return_value = "/var/lib/rancher/rke2/data/foreign/bin/containerd"
+            with self.assertRaisesRegex(RuntimeError, "executable drift"):
+                self.c.h.worker1_apparmor_audit()
+        with self.native_executable_fixture() as native:
+            native.hashed.side_effect = lambda path: ("unreviewed" if path is native.resolved else
+                "ab34529570b7c5b3002398fd1a53d3e99a49c42a06aa511d7d9dab1cfcc4a565")
+            with self.assertRaisesRegex(RuntimeError, "executable drift"):
+                self.c.h.worker1_apparmor_audit()
+            native.binary.lstat.return_value = SimpleNamespace(st_mode=stat.S_IFLNK | 0o777, st_uid=1000)
+            with self.assertRaisesRegex(RuntimeError, "ownership"):
+                self.c.h.worker1_apparmor_audit()
+
+    def test_loaded_profile_digest_is_separate_exact_unique_enforced_and_never_nonroot(self):
+        profiles, name, folder, mode, raw = (MagicMock() for _ in range(5))
+        profiles.glob.return_value = [name]
+        name.parent = folder
+        name.read_text.return_value = "cri-containerd.apparmor.d\n"
+        folder.__truediv__.side_effect = lambda field: {"mode": mode, "raw_data": raw}[field]
+        mode.read_text.return_value = "enforce\n"
+        actual = "736b5acc10e84c3db4187f6df9558ba196ad4f008054263d80fb5ebd7bcf3e7b"
+        loaded = "cri-containerd.apparmor.d (enforce)\n"
+        with patch.object(self.c.h, "digest", return_value=actual) as hashed:
+            self.assertEqual(self.c.h._enforced_profile_raw_digest(profiles, loaded), actual)
+            hashed.assert_called_once_with(raw)
+            for entries in ([], [name, name]):
+                profiles.glob.return_value = entries
+                with self.assertRaisesRegex(RuntimeError, "unique"):
+                    self.c.h._enforced_profile_raw_digest(profiles, loaded)
+            profiles.glob.return_value = [name]
+            mode.read_text.return_value = "complain"
+            with self.assertRaises(RuntimeError):
+                self.c.h._enforced_profile_raw_digest(profiles, loaded)
+            mode.read_text.return_value = "enforce"
+            with self.assertRaisesRegex(RuntimeError, "enforcement"):
+                self.c.h._enforced_profile_raw_digest(profiles, "cri-containerd.apparmor.d (complain)")
+            hashed.return_value = "70a925f2baa7bb61ae5996eacfc4538ae15e1dda41b96a030a0aaa74d6885b86"
+            with self.assertRaisesRegex(RuntimeError, "raw profile drift"):
+                self.c.h._enforced_profile_raw_digest(profiles, loaded)
+            hashed.side_effect = FileNotFoundError("Native raw_data missing")
+            with self.assertRaises(FileNotFoundError):
+                self.c.h._enforced_profile_raw_digest(profiles, loaded)
+        with patch.object(self.c.h.os, "geteuid", return_value=1000, create=True), \
+                patch.object(self.c.h, "Path") as path, self.assertRaisesRegex(RuntimeError, "root only"):
+            self.c.h.worker1_enforced_profile()
+        path.assert_not_called()
 
     def test_native_producer_binds_new_boot_outcome_and_actual_uid_cleanup(self):
         coordinator = self.postboot_coordinator()
@@ -4027,7 +4137,9 @@ class Worker1Tests(unittest.TestCase):
         mutations = (("boot_id", self.plan["bindings"][self.c.WORKER]["boot_id"]),
                      ("kernel", "7.0.0-38-generic"), ("run_id", "0" * 32),
                      ("host_step_id", "0" * 32), ("binding", {}),
-                     ("source_bindings", {}), ("enforced", False), ("verified_epoch", self.clock + 10000))
+                     ("source_bindings", {}), ("enforced", False), ("profile_raw_sha256", None),
+                     ("profile_raw_sha256", self.c.h.apparmor_binding()["containerd_sha256"]),
+                     ("verified_epoch", self.clock + 10000))
         for field, value in mutations:
             self.api.boot_status = copy.deepcopy(original)
             self.api.boot_status["boot_proof"][field] = value

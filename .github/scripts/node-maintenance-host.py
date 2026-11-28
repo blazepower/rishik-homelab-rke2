@@ -110,31 +110,61 @@ def apparmor_binding():
     return {
         "source_commit": "3b779c2a268e28c1290f0376af3c7d41cb3c05e9",
         "profile_sha256": "ab34529570b7c5b3002398fd1a53d3e99a49c42a06aa511d7d9dab1cfcc4a565",
-        "containerd_sha256": "736b5acc10e84c3db4187f6df9558ba196ad4f008054263d80fb5ebd7bcf3e7b",
-        "containerd_version": "2.2.10-k3s1", "containerd_revision": "20360565",
+        "profile_raw_sha256": "736b5acc10e84c3db4187f6df9558ba196ad4f008054263d80fb5ebd7bcf3e7b",
+        "containerd_path": "/var/lib/rancher/rke2/bin/containerd",
+        "containerd_resolved_path": "/var/lib/rancher/rke2/data/v1.35.10-rke2r1-29a300f7b4f2/bin/containerd",
+        "containerd_sha256": "70a925f2baa7bb61ae5996eacfc4538ae15e1dda41b96a030a0aaa74d6885b86",
+        "containerd_version": "2.2.10-k3s1",
+        "containerd_revision": "203605655a9ab5f95ef12485464f9b0ec78f634d",
     }
+
+
+def _enforced_profile_raw_digest(profiles, loaded):
+    require("cri-containerd.apparmor.d (enforce)" in loaded.splitlines(),
+            "Root worker AppArmor enforcement drift")
+    matches = [entry.parent for entry in profiles.glob("*/name")
+               if entry.read_text().strip() == "cri-containerd.apparmor.d"]
+    require(len(matches) == 1 and (matches[0] / "mode").read_text().strip() == "enforce",
+            "Exact unique enforced native AppArmor profile required")
+    actual = digest(matches[0] / "raw_data")
+    require(actual == apparmor_binding()["profile_raw_sha256"], "Loaded AppArmor raw profile drift")
+    return actual
+
+
+def worker1_enforced_profile():
+    require(os.geteuid() == 0 and socket.gethostname() == "rishik-worker1",
+            "Loaded AppArmor profile read is original worker1 root only")
+    return _enforced_profile_raw_digest(Path("/sys/kernel/security/apparmor/policy/profiles"),
+                                       Path("/sys/kernel/security/apparmor/profiles").read_text())
 
 
 def worker1_apparmor_audit():
     require(socket.gethostname() == "rishik-worker1", "No controller/peer AppArmor repair or fallback")
     expected = apparmor_binding()
     profile = Path("/etc/apparmor.d/cri-containerd.apparmor.d")
-    binary = Path("/var/lib/rancher/rke2/data/current/bin/containerd")
+    binary = Path(expected["containerd_path"])
+    link = binary.lstat()
+    require(link.st_uid == 0 and (stat.S_ISLNK(link.st_mode)
+            or stat.S_ISREG(link.st_mode) and not link.st_mode & 0o022),
+            "Worker1 native containerd path ownership/type drift")
+    resolved = binary.resolve(strict=True)
     meta = profile.lstat()
     require(stat.S_ISREG(meta.st_mode) and meta.st_uid == 0 and not meta.st_mode & 0o022
-            and digest(profile) == expected["profile_sha256"]
-            and digest(binary) == expected["containerd_sha256"], "Worker1 raw AppArmor/containerd source drift")
-    version = command([str(binary), "--version"]).split()
-    require(len(version) == 4 and version[2] == expected["containerd_version"]
-            and re.fullmatch(expected["containerd_revision"] + r"[a-f0-9]*", version[3]),
+            and digest(profile) == expected["profile_sha256"], "Worker1 raw AppArmor source drift")
+    meta = resolved.lstat()
+    require(str(resolved) == expected["containerd_resolved_path"] and stat.S_ISREG(meta.st_mode)
+            and meta.st_uid == 0 and not meta.st_mode & 0o022 and meta.st_mode & 0o111
+            and digest(resolved) == expected["containerd_sha256"], "Worker1 resolved containerd executable drift")
+    version = command([str(resolved), "--version"]).split()
+    require(len(version) == 4 and version[0] == "containerd"
+            and version[2] == "v" + expected["containerd_version"]
+            and version[3] == expected["containerd_revision"],
             "Worker1 version-bound containerd signal protection drift")
     require(command(["systemctl", "is-enabled", "apparmor.service"]) == "enabled"
             and command(["systemctl", "is-active", "apparmor.service"]) == "active",
             "Worker1 AppArmor service drift")
     if os.geteuid() == 0:
-        require("cri-containerd.apparmor.d (enforce)" in
-                Path("/sys/kernel/security/apparmor/profiles").read_text().splitlines(),
-                "Root worker AppArmor enforcement drift")
+        worker1_enforced_profile()
     # This existing non-root peer read proves raw source/runtime, not kernel
     # enforcement. The bound root boot unit and RuntimeDefault Pod prove that.
     return expected
@@ -158,6 +188,7 @@ def worker_boot_proof(run_id):
             and state["receipt"]["contract_sha256"] == state["contract_sha256"],
             "Boot proof requires the bound completed package receipt")
     host = audit()
+    raw_profile = worker1_enforced_profile()
     require(host["boot_id"] != contract["bindings"][cold_worker()]["boot_id"]
             and host["kernel"] == contract["os_payload"]["kernel"]
             and host["default_target"] == "multi-user.target"
@@ -168,7 +199,7 @@ def worker_boot_proof(run_id):
              "node": cold_worker(), "boot_id": host["boot_id"], "kernel": host["kernel"],
              "plan_sha256": contract["plan_sha256"], "source_bindings": contract["source_bindings"],
              "contract_sha256": state["contract_sha256"], "binding": host["apparmor"],
-             "enforced": True, "verified_epoch": time.time()}
+             "profile_raw_sha256": raw_profile, "enforced": True, "verified_epoch": time.time()}
     require(proof["verified_epoch"] >= state["receipt"]["completed_epoch"], "Boot proof clock rollback")
     target = boot_proof_path(run_id)
     meta = target.parent.lstat()
