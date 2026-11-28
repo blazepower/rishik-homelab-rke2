@@ -136,7 +136,8 @@ def remote(node, payload, privileged=False):
         base64.b64encode(zlib.compress(HOST_SOURCE.encode())).decode()) + ")).decode();exec(__maintenance_host_source__)"
     command = ["python3", "-c", bootstrap, encoded]
     if privileged:
-        command = ["sudo", "systemd-run", "--unit=node-maintenance-" + payload["run_id"] + "-" + payload["operation"],
+        prefix = "node-maintenance-worker1-" if payload.get("cold_profile") == "worker1" else "node-maintenance-"
+        command = ["sudo", "systemd-run", "--unit=" + prefix + payload["run_id"] + "-" + payload["operation"],
                    "--property=SendSIGKILL=no", "--property=KillMode=process",
                    "--wait", "--pipe", "--", *command]
     args = ["ssh", "-t" if privileged else "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
@@ -460,7 +461,99 @@ def storage_check(volumes, engines, replicas, workers):
     return counts
 
 
+def profile_policy(policy, profile):
+    require(profile in ("worker2", "worker1"), "Unknown cold profile")
+    require(policy.get("_cold_profile", profile) == profile, "Cannot reuse a different profile's storage policy")
+    if profile == "worker1":
+        require(policy.get("worker1_cold", {}).get("worker") == "rishik-worker1"
+                and policy["worker1_cold"].get("schema") == "node-maintenance-cold-v2",
+                "Explicit future worker1 policy required")
+        return {**policy, "_cold_profile": profile}
+    return policy
+
+
+def historical_two_copy_state(policy, volumes, engines, replicas):
+    rules = policy["worker1_cold"]["historical_volumes"]
+    require(set(rules) == set(policy["quarantined_volumes"]) and len(rules) == 2,
+            "Exact historical two-volume preservation policy required")
+    ns, protected = policy["storage_namespace"], {}
+    # List calls without a namespace use get(..., name=None), which issues pods -A.
+    pods, claims, pvs = items("pods"), items("persistentvolumeclaims"), items("persistentvolumes")
+    claim_map = {(p["metadata"]["namespace"], p["metadata"]["name"]): p for p in claims}
+    pv_map = {p["metadata"]["name"]: p for p in pvs}
+    for name, rule in rules.items():
+        selected = [v for v in volumes if v["metadata"]["name"] == name]
+        copies = [r for r in replicas if r["spec"]["volumeName"] == name]
+        controllers = [e for e in engines if e["spec"]["volumeName"] == name]
+        require(len(selected) == len(controllers) == 1 and len(copies) == 2,
+                name + ": exact historical pair topology changed")
+        volume, engine = selected[0], controllers[0]
+        require(not any(o["metadata"].get("deletionTimestamp") for o in [volume, engine, *copies])
+                and volume["metadata"]["uid"] == rule["volume_uid"]
+                and engine["metadata"]["uid"] == rule["engine_uid"]
+                and volume["spec"].get("numberOfReplicas") == 2
+                and volume["spec"].get("size") == rule["size"]
+                and volume["spec"].get("image") == engine["spec"].get("image")
+                == "docker.io/longhornio/longhorn-engine:v1.12.1"
+                and volume["status"].get("state") == "detached"
+                and not volume["spec"].get("nodeID") and not volume["status"].get("currentNodeID")
+                and engine["spec"].get("desireState") == engine["status"].get("currentState") == "stopped"
+                and not engine["spec"].get("nodeID") and engine["spec"].get("salvageRequested") is False
+                and not engine["status"].get("salvageExecuted"),
+                name + ": historical volume/engine preservation drift")
+        require({r["spec"].get("nodeID") for r in copies} == set(rule["replicas"])
+                == {"rishik-worker1", "rishik-worker2"}, name + ": historical copies are not on distinct workers")
+        for replica in copies:
+            spec, expected = replica["spec"], rule["replicas"][replica["spec"]["nodeID"]]
+            require(replica["metadata"]["name"] == expected["name"] and replica["metadata"]["uid"] == expected["uid"]
+                    and spec.get("dataDirectoryName") == expected["data_directory"]
+                    and spec.get("diskID") == expected["disk_uuid"]
+                    and spec.get("diskPath") == "/var/lib/longhorn"
+                    and spec.get("image") == "docker.io/longhornio/longhorn-engine:v1.12.1"
+                    and spec.get("dataEngine") == "v1" and spec.get("active") is True
+                    and spec.get("healthyAt") and not spec.get("failedAt")
+                    and spec.get("desireState") == replica["status"].get("currentState") == "stopped"
+                    and not replica["status"].get("starting")
+                    and not replica["status"].get("rebuilding"),
+                    name + ": replaced/missing/unhealthy historical physical copy")
+        attachment = get("volumeattachments.longhorn.io", ns, name)
+        require(attachment["metadata"]["uid"] == rule["attachment_uid"]
+                and not attachment["metadata"].get("deletionTimestamp")
+                and not attachment["spec"].get("attachmentTickets"), name + ": historical attachment drift")
+        namespace, claim_name = rule["claim"].split("/", 1)
+        claim = claim_map.get((namespace, claim_name))
+        pv = pv_map.get(claim["spec"].get("volumeName")) if claim else None
+        require(claim is not None and pv is not None and not claim["metadata"].get("deletionTimestamp")
+                and not pv["metadata"].get("deletionTimestamp")
+                and claim.get("status", {}).get("phase") == pv.get("status", {}).get("phase") == "Bound"
+                and pv["spec"].get("persistentVolumeReclaimPolicy") == "Retain"
+                and pv["spec"].get("claimRef", {}).get("uid") == claim["metadata"]["uid"]
+                and pv["spec"]["claimRef"].get("namespace") == namespace
+                and pv["spec"]["claimRef"].get("name") == claim_name
+                and pv["spec"].get("csi", {}).get("driver") == "driver.longhorn.io"
+                and pv["spec"]["csi"].get("volumeHandle") == name,
+                name + ": historical Retain claim/PV binding drift")
+        consumers = set()
+        for candidate in claims:
+            bound = pv_map.get(candidate["spec"].get("volumeName"))
+            if bound and bound["spec"].get("csi", {}).get("volumeHandle") == name:
+                consumers.add((candidate["metadata"]["namespace"], candidate["metadata"]["name"]))
+        require(not any((pod["metadata"]["namespace"], mount.get("persistentVolumeClaim", {}).get("claimName"))
+                        in consumers for pod in pods for mount in pod["spec"].get("volumes", [])),
+                name + ": historical volume has an all-namespace Pod consumer")
+        protected[name] = {
+            "volume_uid": volume["metadata"]["uid"], "engine_uid": engine["metadata"]["uid"],
+            "attachment_uid": attachment["metadata"]["uid"], "pvc_uid": claim["metadata"]["uid"],
+            "pv_uid": pv["metadata"]["uid"], "replicas": rule["replicas"],
+        }
+    if "_quarantine" in policy:
+        require(protected == policy["_quarantine"], "Historical preserved-two-copy binding changed")
+    return protected
+
+
 def quarantine_state(policy, volumes, engines, replicas):
+    if policy.get("_cold_profile") == "worker1":
+        return historical_two_copy_state(policy, volumes, engines, replicas)
     protected = {}
     for name in policy.get("quarantined_volumes", []):
         selected = [v for v in volumes if v["metadata"]["name"] == name]
@@ -579,7 +672,9 @@ def stable_health(policy, budget=None):
 
 
 def audit_nodes(policy):
-    return {node["name"]: remote(node, {"operation": "audit"}) for node in policy["nodes"]}
+    return {node["name"]: remote(node, {"operation": "audit",
+                                      **({"cold_profile": "worker1"} if policy.get("_cold_profile") == "worker1"
+                                         and node["name"] == "rishik-worker1" else {})}) for node in policy["nodes"]}
 
 
 def cold_inventory(policy):
@@ -749,7 +844,8 @@ def cold_inventory(policy):
         "action": "cold-inventory", "executable": False, "created_epoch": int(time.time()),
         "cluster_uid": get("namespace", name="kube-system")["metadata"]["uid"],
         "policy_sha256": sha(POLICY.read_bytes()), "runner_sha256": sha(Path(__file__).read_bytes()),
-        "host_sha256": sha(HOST_BYTES), "maintenance_node": "rishik-worker2",
+        "host_sha256": sha(HOST_BYTES),
+        "maintenance_node": "rishik-worker1" if policy.get("_cold_profile") == "worker1" else "rishik-worker2",
         "namespaces": sorted(namespaces), "controllers": sorted(controllers, key=order),
         "claims": sorted(claims, key=lambda r: (r["namespace"], r["pvc"])),
         "storage_users": sorted(users, key=lambda r: (r["namespace"], r["pod"], r["pvc"])),
@@ -763,9 +859,13 @@ def cold_inventory(policy):
     }
 
 
-def build_plan(policy, action, minor, inventory, worker2_only=False):
+def build_plan(policy, action, minor, inventory, worker2_only=False, worker_only=None):
     require(isinstance(worker2_only, bool) and (not worker2_only or action == "os"),
             "Worker2-only scope is supported only for OS maintenance, not RKE2 upgrades")
+    require(worker_only is None or (not worker2_only and action == "os"
+                                   and worker_only == "rishik-worker1"
+                                   and policy.get("_cold_profile") == "worker1"),
+            "Explicit worker1 cold policy required for the new node selector")
     pods, nodes, pdbs = items("pods"), items("nodes"), items("poddisruptionbudgets")
     pvcs = {(p["metadata"]["namespace"], p["metadata"]["name"]): p["spec"].get("volumeName")
             for p in items("persistentvolumeclaims")}
@@ -804,9 +904,10 @@ def build_plan(policy, action, minor, inventory, worker2_only=False):
         blockers.append(str(error))
     order = policy["nodes"] if action == "rke2" else sorted(policy["nodes"], key=lambda n: (
         n["role"] == "server", n["name"] != "rishik-worker2"))
-    if worker2_only:
-        order = [n for n in order if n["name"] == "rishik-worker2" and n["role"] == "agent"]
-        require(len(order) == 1, "Expected exactly one worker2 agent for the selected scope")
+    if worker2_only or worker_only:
+        selected = worker_only or "rishik-worker2"
+        order = [n for n in order if n["name"] == selected and n["role"] == "agent"]
+        require(len(order) == 1, "Expected exactly one selected worker agent")
     for node in order:
         name, host = node["name"], inventory[node["name"]]
         require(host["name"] == name and host["os"] == "ubuntu"
@@ -846,6 +947,7 @@ def build_plan(policy, action, minor, inventory, worker2_only=False):
         "policy_sha256": sha(POLICY.read_bytes()), "runner_sha256": sha(Path(__file__).read_bytes()),
         "host_sha256": sha(HOST.read_bytes()), "action": action, "release": release,
         "worker2_only": worker2_only,
+        **({"worker_only": worker_only} if worker_only else {}),
         "outage_budget": outage_budget(policy),
         "nodes": order, "bindings": bindings, "kubectl": client, "quarantine": protected, "blockers": sorted(set(blockers)),
         "reviewed_csi_sockets": sockets,
@@ -869,6 +971,8 @@ def check_plan(plan, approval, cluster_uid, now=None):
     require(canonical(plan.get("outage_budget")) == canonical(outage_budget(policy)),
             "Unapproved maintenance timing policy")
     require(isinstance(plan.get("worker2_only", False), bool), "Invalid maintenance scope")
+    require("worker_only" not in plan and "cold_profile" not in plan and "schema" not in plan,
+            "Future worker1 scope must use the complete cold lifecycle, never the ordinary runner")
     if plan.get("worker2_only"):
         expected = [n for n in json.loads(POLICY.read_text())["nodes"]
                     if n["name"] == "rishik-worker2" and n["role"] == "agent"]
@@ -1096,7 +1200,7 @@ def main():
     cold_parser = commands.add_parser("cold-inventory",
                                      help="Read-only restoration bindings; cannot be applied as a maintenance plan")
     cold_parser.add_argument("--output", type=Path, required=True)
-    cold_plan_parser = commands.add_parser("cold-plan", help="Held worker2-only OS cold restoration profile")
+    cold_plan_parser = commands.add_parser("cold-plan", help="Held selected-worker OS cold restoration profile")
     cold_plan_parser.add_argument("--output", type=Path, required=True)
     cold_apply_parser = commands.add_parser("cold-apply", help="Real terminal only; independent guard required")
     cold_apply_parser.add_argument("--plan", type=Path, required=True)
@@ -1105,6 +1209,9 @@ def main():
     cold_apply_parser.add_argument("--token-backup-confirmed", action="store_true")
     cold_recover_parser = commands.add_parser("cold-recover", help="Request original-state-only guarded recovery")
     cold_recover_parser.add_argument("--run-id", required=True)
+    for command in (cold_plan_parser, cold_apply_parser, cold_recover_parser):
+        command.add_argument("--profile", choices=("worker2", "worker1"), default="worker2",
+                             help="Explicit future worker1 v2 scope; legacy worker2 is unchanged")
     apply_parser = commands.add_parser("apply")
     apply_parser.add_argument("--plan", type=Path, required=True)
     apply_parser.add_argument("--approve", required=True, help="SHA256 printed by plan")
@@ -1118,12 +1225,14 @@ def main():
         module_spec = importlib.util.spec_from_file_location("cold_profile", Path(__file__).with_name("node-maintenance-cold.py"))
         cold = importlib.util.module_from_spec(module_spec)
         module_spec.loader.exec_module(cold)
+        cold.select_profile(args.profile)
+        policy = profile_policy(policy, args.profile)
         if args.command == "cold-plan":
             plan = cold.build_plan(policy)
             with args.output.open("x", encoding="utf-8") as output:
                 output.write(json.dumps(plan, indent=2) + "\n")
             print(json.dumps({"plan_sha256": sha(canonical(plan)), "blockers": plan["blockers"],
-                              "scope": "worker2 OS cold only; held source, no live acceptance"}, indent=2))
+                              "scope": args.profile + " OS cold only; held source, no live acceptance"}, indent=2))
         elif args.command == "cold-apply":
             cold.apply(json.loads(args.plan.read_text(encoding="utf-8")), args.approve, policy,
                        args.recovery_directory, args.token_backup_confirmed)

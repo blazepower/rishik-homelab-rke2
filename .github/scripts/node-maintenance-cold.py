@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Held worker2 OS cold profile. No fleet fallback or automatic host repair."""
+"""Held node-scoped OS cold profiles. No fleet fallback or automatic host repair."""
 
 import argparse
 import base64
@@ -84,8 +84,7 @@ MEDIA_SCHEDULES = {("media", name) for name in
                    ("hardcover-sync", "prowlarr-acquisition-policy", "radarr-codec-policy",
                     "sonarr-codec-policy", "sonarr-queue-cleanup")}
 SCHEDULES = MEDIA_SCHEDULES | {CROSS_PRODUCER}
-IM_NAMES = {WORKER: "instance-manager-450c2767cbf12dc65f11345105b360d4",
-            PEER: "instance-manager-ecde826c8c6fccf5ad1dae442d1de064"}
+IM_NAMES = h.PHYSICAL_IM_NAMES
 RELEASES = {
     "adguard-home": {"adguard-home"}, "homebox": {"homebox"}, "kaneo": {"kaneo"},
     "media": {"bazarr", "bookshelf", "calibre-web", "overseerr", "plex", "prowlarr", "qbittorrent",
@@ -102,10 +101,30 @@ IM_PATHS = {
     "unix-domain-socket": {"path": "/var/lib/longhorn/unix-domain-socket/", "type": ""},
     "log": {"path": "/var/lib/longhorn/logs", "type": "DirectoryOrCreate"},
 }
-BUNDLE_FILES = (".github/scripts/node-maintenance.py", ".github/scripts/node-maintenance-host.py",
-                ".github/scripts/node-maintenance-cold.py", ".github/scripts/node-maintenance-peer.py",
-                "node-config/maintenance/policy.json",
-                "apps/_shared/http-addon-owned/source.json")
+BUNDLE_FILES = h.bundle_files()
+
+
+def select_profile(name):
+    global WORKER, PEER, ACTION
+    profile = h.select_profile(name)
+    WORKER, PEER, ACTION = profile["worker"], profile["peer"], profile["action"]
+
+
+def profile_scope(plan, policy):
+    h.cold_scope(plan)
+    require(plan["nodes"] == [n for n in policy["nodes"] if n["name"] == WORKER],
+            "Selected node/SSH/role differs from the bound policy")
+    if h.PROFILE == "worker1":
+        require(policy.get("_cold_profile") == "worker1"
+                and policy["worker1_cold"]["apparmor"] == h.apparmor_binding()
+                and plan.get("apparmor") == h.apparmor_binding(),
+                "Worker1 version-bound signal protection policy/approval drift")
+
+
+def apparmor_host(host):
+    if h.PROFILE == "worker1":
+        require(host.get("name") == WORKER and host.get("apparmor") == h.apparmor_binding(),
+                "Worker1 fresh native AppArmor/runtime/canary protection required")
 
 
 def identity(obj):
@@ -443,11 +462,13 @@ def peer():
     spec = importlib.util.spec_from_file_location("cold_peer", script)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    if h.PROFILE == "worker1":
+        module.select_profile("worker1")
     return module
 
 
 def check_peer_scope(plan, starting=True):
-    require(set(plan["peer_scope"]) == {SERVER, WORKER}, "Exact controller/worker2 restricted peer scope required")
+    require(set(plan["peer_scope"]) == {SERVER, WORKER}, "Exact controller/selected-worker restricted peer scope required")
     for node, proof in plan["peer_scope"].items():
         other = plan["peer_scope"][WORKER if node == SERVER else SERVER]
         require(proof["node"] == node and proof["peer"] == other["node"]
@@ -468,9 +489,17 @@ def check_peer_scope(plan, starting=True):
                 and proof["probe"]["peer_proof_sha256"] == sha(canonical({k: v for k, v in other.items() if k != "probe"}))
                 and proof["started_epoch"] <= proof["probe"]["verified_epoch"] <= time.time(),
                 "Restricted peer proof/source/identity/clock/expiry drift; block BEFORE first pause")
+        if h.PROFILE == "worker1":
+            require(proof.get("cold_profile") == "worker1"
+                    and proof.get("protocol") == "node-maintenance-peer-worker1-v2",
+                    "Future worker1 cannot reuse a legacy peer proof/protocol")
+        else:
+            require("cold_profile" not in proof and "protocol" not in proof, "Foreign peer profile")
 
 
 def worker_contract(plan, policy, run_id, step_id, started, deadline):
+    policy = m.profile_policy(policy, h.PROFILE)
+    profile_scope(plan, policy)
     require(re.fullmatch("[a-f0-9]{32}", run_id) and re.fullmatch("[a-f0-9]{32}", step_id)
             and run_id != step_id and deadline == m.deadline_for(started, plan["outage_budget"]),
             "Invalid exact worker standby slot")
@@ -478,9 +507,11 @@ def worker_contract(plan, policy, run_id, step_id, started, deadline):
         "run_id": run_id, "host_step_id": step_id, "plan_sha256": sha(canonical(plan)),
         "source_bindings": plan["source_bindings"], "bindings": plan["bindings"],
         "peer_scope": plan["peer_scope"],
+        **({"cold_profile": "worker1", "schema": "node-maintenance-cold-v2"} if h.PROFILE == "worker1" else {}),
         "started_epoch": started, "deadline_epoch": deadline,
         "os_payload": {
             "operation": "os", "run_id": step_id, "cold_run_id": run_id, "name": WORKER, "role": "agent",
+            **h.profile_payload(),
             "boot_id": plan["bindings"][WORKER]["boot_id"], "ubuntu_lts": policy["ubuntu_lts"],
             "pending_packages": plan["bindings"][WORKER]["pending_packages"], "kernel": policy["kernel"],
             "kernel_package": policy["kernel_package"], "deadline_epoch": deadline,
@@ -490,24 +521,30 @@ def worker_contract(plan, policy, run_id, step_id, started, deadline):
 
 
 def worker_unit(contract):
-    directory = "/var/lib/node-maintenance-cold-worker/" + contract["run_id"]
-    payload = base64.b64encode(canonical({"operation": "cold-standby", "run_id": contract["run_id"]})).decode()
-    return ("[Unit]\nDescription=Single approved worker2 cold OS standby\n[Service]\nType=exec\nUser=root\n"
+    if h.PROFILE == "worker1":
+        h.contract_scope(contract)
+    directory = h.cold_name("/var/lib/node-maintenance-cold-worker") + "/" + contract["run_id"]
+    payload = base64.b64encode(canonical({"operation": "cold-standby", "run_id": contract["run_id"],
+                                        **h.profile_payload()})).decode()
+    return ("[Unit]\nDescription=Single approved " + h.PROFILE + " cold OS standby\n[Service]\nType=exec\nUser=root\n"
             f"ExecStart=/usr/bin/python3 -B {directory}/.github/scripts/node-maintenance-host.py {payload}\n"
             "UMask=0077\nSlice=system.slice\nRestart=no\nTimeoutStartSec=infinity\nTimeoutStopSec=infinity\n"
             "SendSIGKILL=no\nKillMode=process\n")
 
 
 def worker_finalizer_units(contract):
-    unit = "node-maintenance-cold-worker-" + contract["run_id"] + "-finalize"
-    directory = "/var/lib/node-maintenance-cold-worker/" + contract["run_id"]
-    payload = base64.b64encode(canonical({"operation": "cold-worker-finalize", "run_id": contract["run_id"]})).decode()
+    if h.PROFILE == "worker1":
+        h.contract_scope(contract)
+    unit = h.cold_name("node-maintenance-cold-worker-") + contract["run_id"] + "-finalize"
+    directory = h.cold_name("/var/lib/node-maintenance-cold-worker") + "/" + contract["run_id"]
+    payload = base64.b64encode(canonical({"operation": "cold-worker-finalize", "run_id": contract["run_id"],
+                                        **h.profile_payload()})).decode()
     return {
         unit + ".service": (
-            "[Unit]\nDescription=Exact worker2 revoked dead-job finalizer\n[Service]\nType=oneshot\nUser=root\n"
+            "[Unit]\nDescription=Exact " + h.PROFILE + " revoked dead-job finalizer\n[Service]\nType=oneshot\nUser=root\n"
             f"ExecStart=/usr/bin/python3 -B {directory}/.github/scripts/node-maintenance-host.py {payload}\n"
             "UMask=0077\nRestart=no\nTimeoutStartSec=60s\nTimeoutStopSec=30s\nSendSIGKILL=no\nKillMode=process\n"),
-        unit + ".timer": ("[Unit]\nDescription=Run-scoped worker2 revocation acknowledgment\n[Timer]\n"
+        unit + ".timer": ("[Unit]\nDescription=Run-scoped " + h.PROFILE + " revocation acknowledgment\n[Timer]\n"
                          f"OnActiveSec=10s\nOnUnitInactiveSec=10s\nUnit={unit}.service\n"),
     }
 
@@ -515,7 +552,7 @@ def worker_finalizer_units(contract):
 def worker_finalizer_ready(proof, contract, now):
     finalizer = proof["finalizer"]
     units = worker_finalizer_units(contract)
-    name = "node-maintenance-cold-worker-" + contract["run_id"] + "-finalize"
+    name = h.cold_name("node-maintenance-cold-worker-") + contract["run_id"] + "-finalize"
     service, timer = finalizer["service"], finalizer["timer"]
     require(finalizer["service_sha256"] == sha(units[name + ".service"].encode())
             and finalizer["timer_sha256"] == sha(units[name + ".timer"].encode())
@@ -530,6 +567,7 @@ def worker_finalizer_ready(proof, contract, now):
 
 
 def verify_worker(record, contract):
+    h.contract_scope(contract)
     require(record["contract"] == contract and record["contract_sha256"] == sha(canonical(contract)),
             "Worker standby run/step/approval/source/host/deadline binding drift")
 
@@ -588,6 +626,7 @@ class API:
 
 
 def build_plan(policy, api=None):
+    policy = m.profile_policy(policy, h.PROFILE)
     api = api or API()
     snapshot_attachment_gate(policy, api)
     dns_autoscaler = coredns_autoscaler_binding(api.get("deployments", *COREDNS_AUTOSCALER))
@@ -729,11 +768,13 @@ def build_plan(policy, api=None):
     require(len(backup) == 1 and backup[0]["volume"] == "pvc-c200e7ff-e182-45e6-9523-c2fac869df7c",
             "Encrypted Sure recovery claim/reference must remain preserved")
     inventory_hosts = m.audit_nodes(policy)
-    baseline = m.build_plan(policy, "os", None, inventory_hosts, worker2_only=True)
+    baseline = m.build_plan(policy, "os", None, inventory_hosts,
+                            **({"worker_only": WORKER} if h.PROFILE == "worker1" else {"worker2_only": True}))
     server = next(n for n in policy["nodes"] if n["name"] == SERVER)
     controller_client = m.remote(server, {"operation": "cold-client-audit"})
     m.check_client_skew(controller_client["version"], baseline["kubectl"]["server"])
     host = inventory_hosts[WORKER]
+    apparmor_host(host)
     require(host["name"] == WORKER and host["os"] == "ubuntu" and host["os_version"] == policy["ubuntu_lts"]
             and host["architecture"] == "x86_64" and host["kernel_metapackage_installed"]
             and host["root_free_bytes"] >= 4 * 1024**3 and host["boot_free_bytes"] >= 512 * 1024**2
@@ -741,13 +782,16 @@ def build_plan(policy, api=None):
             and 0 <= time.time() - host["apt_metadata_epoch"] < 48 * 3600, "Worker2 package/host preflight failed")
     m.check_client_skew(baseline["kubectl"]["client"], baseline["kubectl"]["server"])
     plan = {
-        "action": ACTION, "worker2_only": True, "nodes": baseline["nodes"], "release": None,
+        "action": ACTION, "worker2_only": h.PROFILE == "worker2", "nodes": baseline["nodes"], "release": None,
+        **({"cold_profile": "worker1", "worker_only": WORKER, "schema": "node-maintenance-cold-v2",
+            "apparmor": h.apparmor_binding(), "storage_nodes": storage_node_bindings(policy, api)}
+           if h.PROFILE == "worker1" else {}),
         "created_epoch": int(time.time()), "cluster_uid": inventory["cluster_uid"],
         "policy_sha256": baseline["policy_sha256"], "runner_sha256": baseline["runner_sha256"],
         "host_sha256": baseline["host_sha256"], "source_bindings": source_bindings(),
         "bindings": baseline["bindings"], "kubectl": baseline["kubectl"], "quarantine": inventory["baseline_health"]["quarantine"],
         "controller_client": controller_client,
-        "peer_scope": {n["name"]: m.remote(n, {"operation": "cold-peer-proof"})
+        "peer_scope": {n["name"]: m.remote(n, {"operation": "cold-peer-proof", **h.profile_payload()})
                        for n in policy["nodes"] if n["name"] in (SERVER, WORKER)},
         "outage_budget": m.outage_budget(policy),
         "controllers": sorted(controllers, key=key), "parents": sorted(parents, key=key),
@@ -763,17 +807,18 @@ def build_plan(policy, api=None):
         "blockers": [],
     }
     plan["blockers"] = cold_scheduling(plan, policy, api)
+    if h.activation_problem():
+        plan["blockers"].append(h.activation_problem())
     plan["migration"] = migration_snapshot(plan, policy, api)
     plan["admission"] = admission_preflight(plan, api)
     return plan
 
 
 def check_plan(plan, approval, policy, api=None, age=True):
+    policy = m.profile_policy(policy, h.PROFILE)
     api = api or API()
     require(sha(canonical(plan)) == approval, "Cold approval does not match complete plan")
-    require(plan.get("action") == ACTION and plan.get("worker2_only") is True
-            and plan.get("release") is None and plan.get("nodes") == [n for n in policy["nodes"] if n["name"] == WORKER]
-            and len(plan["nodes"]) == 1 and plan["nodes"][0]["role"] == "agent", "Cold mode is worker2 OS ONLY")
+    profile_scope(plan, policy)
     require(canonical(plan.get("outage_budget")) == canonical(m.outage_budget(policy)),
             "Cold deadline/reserve is not approved")
     require(plan["source_bindings"] == source_bindings() and plan["policy_sha256"] == sha(m.POLICY.read_bytes()),
@@ -837,6 +882,31 @@ def storage_snapshot(policy, api):
     return sorted(result, key=lambda r: r["name"])
 
 
+def storage_node_bindings(policy, api):
+    rows = []
+    for node in ("rishik-worker1", "rishik-worker2"):
+        obj = api.get("nodes.longhorn.io", policy["storage_namespace"], node)
+        expected = {r["replicas"][node]["disk_uuid"]
+                    for r in policy["worker1_cold"]["historical_volumes"].values()}
+        require(len(expected) == 1 and not obj["metadata"].get("deletionTimestamp"),
+                "Historical Longhorn disk policy ambiguity")
+        disks = [(name, disk) for name, disk in obj["status"].get("diskStatus", {}).items()
+                 if disk.get("diskUUID") in expected]
+        require(len(disks) == 1, "Historical physical Longhorn disk missing/replaced")
+        name, status = disks[0]
+        spec = obj["spec"]["disks"][name]
+        require(spec.get("path") == "/var/lib/longhorn" and spec.get("allowScheduling") is True,
+                "Historical Longhorn disk path/scheduling drift")
+        if node == "rishik-worker2":
+            maximum, reserved = status.get("storageMaximum"), spec.get("storageReserved")
+            require(type(maximum) is int and maximum > 0 and type(reserved) is int
+                    and reserved * 100 >= maximum * 29,
+                    "Worker2's reviewed 29-percent scheduling reservation must remain")
+        rows.append({"node": node, "uid": obj["metadata"]["uid"],
+                     "spec_sha256": sha(canonical(obj["spec"])), "disk_uuid": status["diskUUID"]})
+    return rows
+
+
 def snapshot_attachment_gate(policy, api):
     ns = policy["storage_namespace"]
     regular = {volume["metadata"]["name"] for volume in api.items("volumes.longhorn.io", ns)}
@@ -849,11 +919,20 @@ def snapshot_attachment_gate(policy, api):
         if ticket.get("type") == "snapshot-controller"
     )
     require(not holds, "Snapshot-controller attachment holds must clear BEFORE first pause: " + ", ".join(holds))
+    if policy.get("_cold_profile") == "worker1":
+        require(not any(snapshot["metadata"].get("deletionTimestamp")
+                        or snapshot["spec"].get("remove") is True
+                        for snapshot in api.items("snapshots.longhorn.io", ns)),
+                "Historical preservation requires zero deleting/removing native Snapshot CRs")
 
 
 def cold_storage(plan, policy, api, detached=False):
     ns = policy["storage_namespace"]
     require(storage_snapshot(policy, api) == plan["storage"], "Volume/engine/replica/data-directory/policy drift")
+    if policy.get("_cold_profile") == "worker1":
+        require(storage_node_bindings(policy, api) == plan["storage_nodes"],
+                "Historical physical disk/scheduling/reservation policy drift")
+        snapshot_attachment_gate(policy, api)
     for row in plan["claims"]:
         pvc, pv = api.get("persistentvolumeclaims", row["namespace"], row["pvc"]), api.get("persistentvolumes", name=row["pv"])
         require(pvc["metadata"]["uid"] == row["pvc_uid"] and pv["metadata"]["uid"] == row["pv_uid"]
@@ -1073,7 +1152,7 @@ class Journal:
             os.fsync(fd)
         finally:
             os.close(fd)
-        status_directory = Path("/var/lib/node-maintenance-cold-status")
+        status_directory = h.cold_path("/var/lib/node-maintenance-cold-status")
         status_directory.mkdir(mode=0o755, exist_ok=True)
         require(status_directory.stat().st_uid == 0 and stat.S_IMODE(status_directory.stat().st_mode) == 0o755
                 and not status_directory.is_symlink(), "Status receipt directory is not trusted")
@@ -1117,6 +1196,8 @@ class Journal:
 
 class Coordinator:
     def __init__(self, plan, approval, policy, journal, api=None, now=None):
+        policy = m.profile_policy(policy, h.PROFILE)
+        profile_scope(plan, policy)
         self.plan, self.approval, self.policy, self.journal = plan, approval, policy, journal
         self.api, self.now = api or API(), now or time.time
 
@@ -1329,6 +1410,7 @@ class Coordinator:
                     "Actual normal eviction is incomplete")
 
     def execute(self):
+        h.require_activation()
         check_plan(self.plan, self.approval, self.policy, self.api)
         try:
             self.journal.transaction(lambda state: self.gate(state, True))
@@ -1506,6 +1588,7 @@ class Coordinator:
         return True
 
     def host_return_proof(self, state, host):
+        apparmor_host(host)
         require(state.get("host_started") and state.get("host_packages_complete")
                 and state["host_receipt"]["contract_sha256"] == state["worker_contract_sha256"],
                 "Verified host return requires the bound native package receipt")
@@ -1573,6 +1656,8 @@ class Coordinator:
                 "Kured must remain suspended during recovery")
         require(any(c["type"] == "Ready" and c["status"] == "True" for c in node["status"]["conditions"]),
                 "Worker2 host unavailable; two-copy protection retained, no unsafe warmup")
+        if h.PROFILE == "worker1":
+            apparmor_host(self.api.host_audit(self.policy, WORKER))
         if state.get("host_started"):
             self.phase("validating-worker2-boot")
             host = self.api.host_audit(self.policy, WORKER)
@@ -1677,6 +1762,8 @@ class Coordinator:
                         "Original singleton PDB restoration is not observed")
 
     def full_health(self):
+        if h.PROFILE == "worker1":
+            apparmor_host(self.api.host_audit(self.policy, WORKER))
         cold_storage(self.plan, self.policy, self.api)
         native_gate(self.plan, self.policy, self.api, returned=bool(self.journal.read().get("cordon_intent")))
         self.original_controllers()
@@ -1762,13 +1849,13 @@ def hpa_paused_spec(spec):
 
 def load_runtime(directory):
     directory = Path(directory)
-    require(os.geteuid() == 0 and directory.parent == Path("/var/lib/node-maintenance-cold")
+    require(os.geteuid() == 0 and directory.parent == h.cold_path("/var/lib/node-maintenance-cold")
             and re.fullmatch("[a-f0-9]{32}", directory.name), "Controller-owned recovery directory required")
     for path in (directory, directory / "state.json", directory / "plan.json"):
         meta = path.lstat()
         require(meta.st_uid == 0 and not stat.S_ISLNK(meta.st_mode)
                 and stat.S_IMODE(meta.st_mode) in (0o700, 0o600), "Recovery artifact ownership/mode drift")
-    policy = json.loads(m.POLICY.read_text())
+    policy = m.profile_policy(json.loads(m.POLICY.read_text()), h.PROFILE)
     require(os.uname().nodename == SERVER, "Recovery must run on the unchanged controller")
     # Use the existing root channel in place. Never read/export kubeconfig contents.
     kubectl = "/var/lib/rancher/rke2/bin/kubectl"
@@ -1789,7 +1876,7 @@ def load_runtime(directory):
 
 
 def executor_problem(state, now):
-    unit = "node-maintenance-cold-" + state["run_id"] + ".service"
+    unit = h.cold_name("node-maintenance-cold-") + state["run_id"] + ".service"
     native = h.worker_unit_status(unit)
     if (native["LoadState"] != "loaded" or native["ActiveState"] not in ("active", "activating")
             or native.get("FragmentPath") != "/etc/systemd/system/" + unit
@@ -1841,6 +1928,7 @@ def guard(directory, force=False):
 def controller_payload(plan, policy, run_id, operation, started, deadline):
     return {
         "operation": operation, "run_id": run_id, "name": SERVER, "role": "server",
+        **h.profile_payload(),
         "boot_id": plan["bindings"][SERVER]["boot_id"], "ubuntu_lts": policy["ubuntu_lts"],
         "deadline_epoch": deadline, "recovery_reserve_seconds": plan["outage_budget"]["recovery_reserve_seconds"],
         "started_epoch": started,
@@ -1850,12 +1938,13 @@ def controller_payload(plan, policy, run_id, operation, started, deadline):
 def request_recovery(run_id, policy):
     require(re.fullmatch("[a-f0-9]{32}", run_id), "Invalid existing cold run ID")
     server = next(n for n in policy["nodes"] if n["name"] == SERVER)
-    status = m.remote(server, {"operation": "cold-status", "run_id": run_id})
+    status = m.remote(server, {"operation": "cold-status", "run_id": run_id, **h.profile_payload()})
     require(status["run_id"] == run_id and not status["completed"], "Cold run is already complete")
     host = m.remote(server, {"operation": "audit"})
     # Recovery is allowed after the reserve/deadline, never renews it. The host control
     # path has a separate reserve-free recovery branch below.
     payload = {"operation": "cold-recover", "run_id": run_id, "name": SERVER, "role": "server",
+               **h.profile_payload(),
                "boot_id": host["boot_id"], "ubuntu_lts": policy["ubuntu_lts"],
                "deadline_epoch": status["deadline_epoch"],
                "recovery_reserve_seconds": status["worker_contract"]["os_payload"]["recovery_reserve_seconds"]}
@@ -1863,7 +1952,7 @@ def request_recovery(run_id, policy):
 
 
 def stage_transport(node, run_id, local):
-    incoming = "/home/rishik/.local/state/node-maintenance-cold/" + run_id
+    incoming = h.cold_name("/home/rishik/.local/state/node-maintenance-cold") + "/" + run_id
     m.run(["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", node["ssh"],
            shlex.join(["mkdir", "-m", "700", "-p", incoming])])
     m.run(["scp", "-q", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
@@ -1872,6 +1961,8 @@ def stage_transport(node, run_id, local):
 
 
 def apply(plan, approval, policy, recovery_directory, token_confirmed):
+    h.require_activation()
+    policy = m.profile_policy(policy, h.PROFILE)
     require(sys.stdin.isatty() and sys.stdout.isatty(), "Cold apply requires the existing real operator sudo terminal")
     check_plan(plan, approval, policy)
     require(recovery_directory and recovery_directory.startswith("/") and token_confirmed,
@@ -1906,7 +1997,8 @@ def apply(plan, approval, policy, recovery_directory, token_confirmed):
                           "boot_id": plan["bindings"][WORKER]["boot_id"], "input_file": incoming,
                           "input_sha256": sha(transport)}, privileged=True)
         contract = worker_contract(plan, policy, run_id, step_id, started, deadline)
-        worker_ready(m.remote(worker, {"operation": "cold-worker-status", "run_id": run_id}), contract, time.time())
+        worker_ready(m.remote(worker, {"operation": "cold-worker-status", "run_id": run_id, **h.profile_payload()}),
+                     contract, time.time())
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt) as error:
         # Still BEFORE cold-start/any pause. The original operator channel may
         # request guarded cancellation; it never releases the lock itself.
@@ -1929,11 +2021,11 @@ def apply(plan, approval, policy, recovery_directory, token_confirmed):
                            "the existing explicit cold-recover operator channel. Run " + run_id) from error
     print("Controller-owned cold coordinator/guard active; run_id=" + run_id, flush=True)
     while True:
-        status = m.remote(server, {"operation": "cold-status", "run_id": run_id})
+        status = m.remote(server, {"operation": "cold-status", "run_id": run_id, **h.profile_payload()})
         require(status["deadline_epoch"] == deadline and status["plan_sha256"] == approval, "Guard status drift")
         if status["completed"]:
             require(status["phase"] == "accepted", "Source coordinator recovered after failure, not maintenance success")
-            print("Worker2-only cold OS accepted and original state restored; controller/worker1 untouched.")
+            print(WORKER + "-only cold OS accepted and original state restored; controller/peer untouched.")
             return
         if status["mode"] == "recovering":
             raise RuntimeError("Independent original-state recovery active/blocked; retain lock and inspect run " + run_id)
@@ -1944,7 +2036,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("execute", "guard", "recover"))
     parser.add_argument("--directory", required=True)
+    parser.add_argument("--profile", choices=("worker2", "worker1"), default="worker2")
     args = parser.parse_args()
+    select_profile(args.profile)
     if args.command == "execute":
         load_runtime(args.directory).execute()
     else:

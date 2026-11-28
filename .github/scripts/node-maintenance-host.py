@@ -27,11 +27,143 @@ HEADLESS_UNITS = (
     "ModemManager.service",
 )
 CONTROLLER_CHECKPOINT_MAX_AGE_SECONDS = 900
+PROFILE = "worker2"
+PROFILE_SELECTED = None
+COLD_PROFILES = {
+    "worker2": {"worker": "rishik-worker2", "peer": "rishik-worker1", "action": "worker2-os-cold"},
+    "worker1": {"worker": "rishik-worker1", "peer": "rishik-worker2", "action": "worker1-os-cold"},
+}
+PHYSICAL_IM_NAMES = {
+    "rishik-worker2": "instance-manager-450c2767cbf12dc65f11345105b360d4",
+    "rishik-worker1": "instance-manager-ecde826c8c6fccf5ad1dae442d1de064",
+}
 
 
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
+
+
+def select_profile(name):
+    global PROFILE, PROFILE_SELECTED
+    require(name in COLD_PROFILES, "Unknown cold maintenance profile; no fallback")
+    require(PROFILE_SELECTED in (None, name), "Cannot switch an executing cold profile")
+    PROFILE = PROFILE_SELECTED = name
+    return COLD_PROFILES[name]
+
+
+def profile_payload():
+    return {"cold_profile": "worker1"} if PROFILE == "worker1" else {}
+
+
+def activation_problem():
+    return ("Worker1 activation held: a source-bound native post-boot AppArmor canary producer "
+            "has not been integrated") if PROFILE == "worker1" else None
+
+
+def require_activation():
+    require(activation_problem() is None, activation_problem())
+
+
+def cold_name(value):
+    return value.replace("node-maintenance-cold", "node-maintenance-worker1-cold") if PROFILE == "worker1" else value
+
+
+def cold_path(value):
+    return Path(cold_name(value))
+
+
+def host_name(value):
+    return value.replace("node-maintenance-", "node-maintenance-worker1-", 1) if PROFILE == "worker1" else value
+
+
+def cold_worker():
+    return COLD_PROFILES[PROFILE]["worker"]
+
+
+def cold_scope(plan):
+    name = plan.get("cold_profile", "worker2")
+    require(name in COLD_PROFILES and name == PROFILE, "Foreign cold plan/profile")
+    profile = COLD_PROFILES[name]
+    require(plan.get("action") == profile["action"] and plan.get("release") is None
+            and len(plan.get("nodes", [])) == 1 and plan["nodes"][0]["name"] == profile["worker"]
+            and plan["nodes"][0]["role"] == "agent", "Cold mode is " + name + " OS ONLY")
+    if name == "worker1":
+        require(plan.get("schema") == "node-maintenance-cold-v2"
+                and plan.get("worker_only") == profile["worker"] and plan.get("worker2_only") is False,
+                "Worker1 requires the explicit v2 node-scoped approval")
+    else:
+        require(plan.get("worker2_only") is True and "worker_only" not in plan and "schema" not in plan
+                and "cold_profile" not in plan, "Legacy worker2 scope cannot adopt a future profile")
+    return profile
+
+
+def contract_scope(contract):
+    payload = contract["os_payload"]
+    require(payload.get("cold_profile", "worker2") == PROFILE and payload["name"] == cold_worker()
+            and payload["operation"] == "os" and payload["role"] == "agent"
+            and set(contract["peer_scope"]) == {"rishik-controller", cold_worker()},
+            "Foreign worker standby contract/profile/pair")
+    if PROFILE == "worker1":
+        require(contract.get("cold_profile") == PROFILE and contract.get("schema") == "node-maintenance-cold-v2",
+                "Missing worker1 standby schema/profile")
+
+
+def bundle_files():
+    return (".github/scripts/node-maintenance.py", ".github/scripts/node-maintenance-host.py",
+            ".github/scripts/node-maintenance-cold.py", ".github/scripts/node-maintenance-peer.py",
+            "node-config/maintenance/policy.json", "apps/_shared/http-addon-owned/source.json")
+
+
+def apparmor_binding():
+    return {
+        "source_commit": "3b779c2a268e28c1290f0376af3c7d41cb3c05e9",
+        "profile_sha256": "ab34529570b7c5b3002398fd1a53d3e99a49c42a06aa511d7d9dab1cfcc4a565",
+        "containerd_sha256": "736b5acc10e84c3db4187f6df9558ba196ad4f008054263d80fb5ebd7bcf3e7b",
+        "containerd_version": "2.2.10-k3s1", "containerd_revision": "20360565",
+    }
+
+
+def apparmor_evidence(proof, boot_id, kernel):
+    expected = apparmor_binding()
+    require(proof.get("schema") == "worker1-apparmor-native-v1"
+            and proof.get("node") == "rishik-worker1" and proof.get("boot_id") == boot_id
+            and proof.get("kernel") == kernel and proof.get("binding") == expected
+            and proof.get("uid") == 70 and proof.get("self_signal") is True
+            and proof.get("protected_read_denied") is True
+            and proof.get("no_storage") is True and proof.get("no_token") is True
+            and type(proof.get("verified_epoch")) in (int, float)
+            and math.isfinite(proof["verified_epoch"]) and 0 < proof["verified_epoch"] <= time.time(),
+            "Fresh boot-bound native worker1 signal/denial canary evidence required; no source-only acceptance")
+    return expected
+
+
+def worker1_apparmor_audit():
+    require(socket.gethostname() == "rishik-worker1", "No controller/peer AppArmor repair or fallback")
+    expected = apparmor_binding()
+    profile = Path("/etc/apparmor.d/cri-containerd.apparmor.d")
+    binary = Path("/var/lib/rancher/rke2/data/current/bin/containerd")
+    meta = profile.lstat()
+    require(stat.S_ISREG(meta.st_mode) and meta.st_uid == 0 and not meta.st_mode & 0o022
+            and digest(profile) == expected["profile_sha256"]
+            and digest(binary) == expected["containerd_sha256"], "Worker1 raw AppArmor/containerd source drift")
+    version = command([str(binary), "--version"]).split()
+    require(len(version) == 4 and version[2] == expected["containerd_version"]
+            and re.fullmatch(expected["containerd_revision"] + r"[a-f0-9]*", version[3]),
+            "Worker1 version-bound containerd signal protection drift")
+    require(command(["systemctl", "is-enabled", "apparmor.service"]) == "enabled"
+            and command(["systemctl", "is-active", "apparmor.service"]) == "active"
+            and "cri-containerd.apparmor.d (enforce)" in
+            Path("/sys/kernel/security/apparmor/profiles").read_text().splitlines(),
+            "Worker1 AppArmor enforcement/service drift")
+    boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    require(re.fullmatch(r"[a-f0-9-]{36}", boot_id), "Invalid worker1 boot identity")
+    directory = Path("/var/lib/node-maintenance-worker1-cold-apparmor")
+    metadata = directory.lstat()
+    require(stat.S_ISDIR(metadata.st_mode) and metadata.st_uid == 0
+            and stat.S_IMODE(metadata.st_mode) == 0o755, "Native AppArmor evidence directory ownership/type drift")
+    proof = cold_public(directory / (boot_id + ".json"))
+    return apparmor_evidence(proof, boot_id, platform.release())
 
 
 def command(args, timeout=600):
@@ -68,7 +200,7 @@ def audit():
     boot = next(line.split()[1] for line in Path("/proc/stat").read_text().splitlines() if line.startswith("btime "))
     simulation = command(["apt-get", "-s", "--no-remove", "--with-new-pkgs", "upgrade"])
     updates = [line for line in simulation.splitlines() if line.startswith("Inst ")]
-    return {
+    result = {
         "name": socket.gethostname(), "os": release.get("ID"),
         "os_version": release.get("VERSION_ID"), "architecture": platform.machine(),
         "kernel": platform.release(), "boot_epoch": int(boot),
@@ -87,6 +219,9 @@ def audit():
             default=0,
         ),
     }
+    if PROFILE == "worker1" and result["name"] == "rishik-worker1":
+        result["apparmor"] = worker1_apparmor_audit()
+    return result
 
 
 def download(url, sha256, target):
@@ -206,8 +341,11 @@ def reserve(payload):
     require(within_deadline(payload["deadline_epoch"], payload["recovery_reserve_seconds"]),
             "Host reached restoration reserve; no new disruption/reboot")
     if payload.get("cold_run_id"):
-        require(payload["name"] == "rishik-worker2" and payload["operation"] in ("os", "reboot"),
-                "Cold host authorization is worker2 OS/reboot ONLY")
+        require(payload["name"] == cold_worker() and payload["operation"] in ("os", "reboot")
+                and payload.get("cold_profile", "worker2") == PROFILE,
+                "Cold host authorization is " + PROFILE + " OS/reboot ONLY")
+        if PROFILE == "worker1":
+            worker1_apparmor_audit()
         status = cold_peer_status(payload["cold_run_id"])
         require(status["mode"] == "disrupting" and status["phase"] == "awaiting-host"
                 and status["host_started"] is True and status["host_step_id"] == payload["run_id"]
@@ -242,7 +380,7 @@ def schedule_reboot(payload):
     reboot = {**payload, "operation": "reboot"}
     source = Path(__file__).read_bytes().decode("utf-8") if "__file__" in globals() else globals().get("__maintenance_host_source__")
     require(source, "Deferred reboot requires the exact bound host helper source")
-    command(["systemd-run", "--unit=node-maintenance-reboot-" + payload["run_id"],
+    command(["systemd-run", "--unit=" + host_name("node-maintenance-reboot-") + payload["run_id"],
              "--on-active=10s", "--timer-property=RemainAfterElapse=no", "--property=SendSIGKILL=no",
              "/usr/bin/python3", "-c",
              "import base64,zlib;__maintenance_host_source__=zlib.decompress(base64.b64decode(" +
@@ -261,19 +399,23 @@ def load_peer():
     if "__file__" in globals():
         script = Path(__file__).with_name("node-maintenance-peer.py")
     else:
-        setup_id = cold_public(Path("/etc/node-maintenance-peer/current.json"))["setup_id"]
+        public = Path("/etc/node-maintenance-peer-worker1") if PROFILE == "worker1" else Path("/etc/node-maintenance-peer")
+        setup_id = cold_public(public / "current.json")["setup_id"]
         require(re.fullmatch("[a-f0-9]{32}", setup_id), "Invalid maintenance peer setup")
-        script = Path("/etc/node-maintenance-peer") / setup_id / "node-maintenance-peer.py"
+        script = public / setup_id / "node-maintenance-peer.py"
         meta = script.lstat()
         require(stat.S_ISREG(meta.st_mode) and meta.st_uid == 0 and stat.S_IMODE(meta.st_mode) == 0o444,
                 "Installed maintenance peer source is not trusted")
     spec = importlib.util.spec_from_file_location("maintenance_peer", script)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    if PROFILE == "worker1":
+        module.select_profile("worker1")
     return module
 
 
 def standby_peer_binding(contract, peer):
+    contract_scope(contract)
     require(peer["run_id"] == contract["run_id"] and peer["host_step_id"] == contract["host_step_id"]
             and peer["plan_sha256"] == contract["plan_sha256"]
             and peer["worker_contract"] == contract
@@ -321,7 +463,7 @@ def standby_peer(contract, peer, now, launching=False):
 
 def read_transport(payload):
     incoming = Path(payload["input_file"])
-    require(incoming.parent == Path("/home/rishik/.local/state/node-maintenance-cold") / payload["run_id"]
+    require(incoming.parent == cold_path("/home/rishik/.local/state/node-maintenance-cold") / payload["run_id"]
             and incoming.name == "source.json" and not incoming.is_symlink(), "Unexpected bound standby input")
     data = incoming.read_bytes()
     require(hashlib.sha256(data).hexdigest() == payload["input_sha256"], "Standby input transport drift")
@@ -330,17 +472,15 @@ def read_transport(payload):
     require(hashlib.sha256(json.dumps(transport["plan"], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
             == transport["approval"], "Standby exact plan approval mismatch")
     files = json.loads(zlib.decompress(base64.b64decode(transport["bundle"])))
-    expected = {".github/scripts/node-maintenance.py", ".github/scripts/node-maintenance-host.py",
-                ".github/scripts/node-maintenance-cold.py", ".github/scripts/node-maintenance-peer.py",
-                "node-config/maintenance/policy.json",
-                "apps/_shared/http-addon-owned/source.json"}
+    cold_scope(transport["plan"])
+    expected = set(bundle_files())
     require(set(files) == expected == set(transport["plan"]["source_bindings"]), "Unexpected standby source bundle")
     return transport, files
 
 
 def worker_write(directory, state):
     for path, mode in ((directory / "state.json", 0o600),
-                       (Path("/var/lib/node-maintenance-cold-worker-status") / (state["contract"]["run_id"] + ".json"), 0o444)):
+                       (cold_path("/var/lib/node-maintenance-cold-worker-status") / (state["contract"]["run_id"] + ".json"), 0o444)):
         pending = path.with_suffix(".next")
         if pending.exists():
             meta = pending.lstat()
@@ -370,20 +510,18 @@ def worker_transaction(directory, callback):
 
 
 def worker_runtime(run_id):
-    require(os.geteuid() == 0 and platform.machine() == "x86_64" and socket.gethostname() == "rishik-worker2"
+    require(os.geteuid() == 0 and platform.machine() == "x86_64" and socket.gethostname() == cold_worker()
             and re.fullmatch("[a-f0-9]{32}", run_id), "Exact root worker standby required")
-    directory = Path("/var/lib/node-maintenance-cold-worker") / run_id
+    directory = cold_path("/var/lib/node-maintenance-cold-worker") / run_id
     for path in (directory.parent, directory, directory / "state.json", directory / "plan.json"):
         meta = path.lstat()
         require(meta.st_uid == 0 and not stat.S_ISLNK(meta.st_mode)
                 and stat.S_IMODE(meta.st_mode) in (0o700, 0o600), "Worker root artifact drift")
     state = json.loads((directory / "state.json").read_text())
     plan = json.loads((directory / "plan.json").read_text())
-    require(set(state["contract"]["source_bindings"]) == {
-        ".github/scripts/node-maintenance.py", ".github/scripts/node-maintenance-host.py",
-        ".github/scripts/node-maintenance-cold.py", ".github/scripts/node-maintenance-peer.py",
-        "node-config/maintenance/policy.json",
-        "apps/_shared/http-addon-owned/source.json"}, "Worker bound source set drift")
+    cold_scope(plan)
+    contract_scope(state["contract"])
+    require(set(state["contract"]["source_bindings"]) == set(bundle_files()), "Worker bound source set drift")
     for name, expected in state["contract"]["source_bindings"].items():
         path = directory / name
         meta = path.lstat()
@@ -428,8 +566,9 @@ def worker_unit_digest(unit):
 
 def worker_status(run_id):
     require(re.fullmatch("[a-f0-9]{32}", run_id), "Invalid worker status identifier")
-    record = cold_public(Path("/var/lib/node-maintenance-cold-worker-status") / (run_id + ".json"))
-    unit = "node-maintenance-cold-worker-" + run_id
+    record = cold_public(cold_path("/var/lib/node-maintenance-cold-worker-status") / (run_id + ".json"))
+    contract_scope(record["contract"])
+    unit = cold_name("node-maintenance-cold-worker-") + run_id
     return {"record": record, "unit": worker_unit_status(unit + ".service"),
             "unit_sha256": worker_unit_digest(unit + ".service"),
             "finalizer": {
@@ -459,7 +598,7 @@ def worker_cgroup_empty(unit, native):
 
 
 def worker_quiescent(contract, cold):
-    unit = "node-maintenance-cold-worker-" + contract["run_id"] + ".service"
+    unit = cold_name("node-maintenance-cold-worker-") + contract["run_id"] + ".service"
     native = worker_unit_status(unit)
     require(worker_unit_digest(unit) == cold.sha(cold.worker_unit(contract).encode())
             and native["LoadState"] == "loaded" and native["ActiveState"] in ("inactive", "failed")
@@ -469,7 +608,7 @@ def worker_quiescent(contract, cold):
     group = worker_cgroup_empty(unit, native)
     # A claimed process could die after scheduling its separately scoped reboot.
     for suffix in (".timer", ".service"):
-        name = "node-maintenance-reboot-" + contract["host_step_id"] + suffix
+        name = host_name("node-maintenance-reboot-") + contract["host_step_id"] + suffix
         reboot = worker_unit_status(name)
         require(reboot["LoadState"] in ("loaded", "not-found")
                 and reboot["ActiveState"] in ("inactive", "failed") and reboot["Job"] == "0",
@@ -488,7 +627,7 @@ def worker_quiescent(contract, cold):
 def cold_worker_finalize(run_id):
     directory, contract = worker_runtime(run_id)
     cold = load_cold(directory / ".github/scripts/node-maintenance-cold.py")
-    unit = "node-maintenance-cold-worker-" + run_id + "-finalize"
+    unit = cold_name("node-maintenance-cold-worker-") + run_id + "-finalize"
     def finalize(state):
         cold.verify_worker(state, contract)
         requested = time.time()
@@ -511,8 +650,8 @@ def cold_worker_finalize(run_id):
                 return False
             require(contract["started_epoch"] <= peer["last_epoch"] <= now, "Finalizer controller clock drift")
             require(Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-                    == contract["bindings"]["rishik-worker2"]["boot_id"]
-                    and platform.release() == contract["bindings"]["rishik-worker2"]["kernel"],
+                    == contract["bindings"][cold_worker()]["boot_id"]
+                    and platform.release() == contract["bindings"][cold_worker()]["kernel"],
                     "Finalizer original worker boot/kernel drift")
             group = worker_quiescent(contract, cold)
             # The worker mutex remains held across proof and acknowledgment.
@@ -543,8 +682,8 @@ def standby_tick(directory, contract):
         require(state["phase"] in ("staged", "waiting"), "Standby is single-shot/terminal; no replay")
         requested = standby_clock(state, contract, state["last_epoch"])
         require(Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-                == contract["bindings"]["rishik-worker2"]["boot_id"]
-                and platform.release() == contract["bindings"]["rishik-worker2"]["kernel"],
+                == contract["bindings"][cold_worker()]["boot_id"]
+                and platform.release() == contract["bindings"][cold_worker()]["kernel"],
                 "Standby original worker boot/kernel drift")
         peer = cold_peer_status(contract["run_id"])
         now = standby_clock(state, contract, requested)
@@ -552,8 +691,8 @@ def standby_tick(directory, contract):
         peer_epoch = now
         if state["phase"] == "staged" or decision == "claim":
             before = audit()
-            require(before["boot_id"] == contract["bindings"]["rishik-worker2"]["boot_id"]
-                    and before["kernel"] == contract["bindings"]["rishik-worker2"]["kernel"]
+            require(before["boot_id"] == contract["bindings"][cold_worker()]["boot_id"]
+                    and before["kernel"] == contract["bindings"][cold_worker()]["kernel"]
                     and before["pending_packages"] == contract["os_payload"]["pending_packages"],
                     "Worker standby package/boot/kernel binding drift")
             state["original_host"] = {k: before[k] for k in ("boot_id", "kernel", "pending_packages")}
@@ -596,8 +735,9 @@ def cold_standby(run_id):
 
 def cold_worker_register(payload):
     transport, files = read_transport(payload)
+    require_activation()
     run_id = payload["run_id"]
-    directory = Path("/var/lib/node-maintenance-cold-worker") / run_id
+    directory = cold_path("/var/lib/node-maintenance-cold-worker") / run_id
     directory.parent.mkdir(mode=0o700, exist_ok=True)
     require(not directory.parent.is_symlink() and directory.parent.stat().st_uid == 0
             and stat.S_IMODE(directory.parent.stat().st_mode) == 0o700, "Worker standby parent is not trusted")
@@ -627,7 +767,7 @@ def cold_worker_register(payload):
                              payload["started_epoch"], payload["deadline_epoch"])
     require(standby_peer(contract, cold_peer_status(run_id), time.time()) == "waiting",
             "Controller must be registered/inert before worker setup")
-    status_directory = Path("/var/lib/node-maintenance-cold-worker-status")
+    status_directory = cold_path("/var/lib/node-maintenance-cold-worker-status")
     status_directory.mkdir(mode=0o755, exist_ok=True)
     require(not status_directory.is_symlink() and status_directory.stat().st_uid == 0
             and stat.S_IMODE(status_directory.stat().st_mode) == 0o755, "Worker public record directory drift")
@@ -640,7 +780,7 @@ def cold_worker_register(payload):
 
 def start_worker_standby(directory, contract, cold):
     run_id = contract["run_id"]
-    unit = "node-maintenance-cold-worker-" + run_id + ".service"
+    unit = cold_name("node-maintenance-cold-worker-") + run_id + ".service"
     units = {unit: cold.worker_unit(contract), **cold.worker_finalizer_units(contract)}
     for name, value in units.items():
         with (Path("/run/systemd/system") / name).open("x") as output:
@@ -666,23 +806,13 @@ def start_worker_standby(directory, contract, cold):
 
 def cold_register(payload):
     require(socket.gethostname() == "rishik-controller", "Cold guard belongs only on the existing controller")
-    incoming = Path(payload["input_file"])
-    require(incoming.parent == Path("/home/rishik/.local/state/node-maintenance-cold") / payload["run_id"]
-            and incoming.name == "source.json" and not incoming.is_symlink(),
-            "Unexpected bound guard input file")
-    data = incoming.read_bytes()
-    require(hashlib.sha256(data).hexdigest() == payload["input_sha256"], "Guard input transport drift")
-    transport = json.loads(data)
-    require(set(transport) == {"plan", "approval", "host_step_id", "bundle"}, "Unexpected guard transport fields")
+    transport, files = read_transport(payload)
+    require_activation()
     payload = {**payload, **transport}
-    files = json.loads(zlib.decompress(base64.b64decode(payload["bundle"])))
-    expected = (".github/scripts/node-maintenance.py", ".github/scripts/node-maintenance-host.py",
-                ".github/scripts/node-maintenance-cold.py", ".github/scripts/node-maintenance-peer.py",
-                "node-config/maintenance/policy.json",
-                "apps/_shared/http-addon-owned/source.json")
+    expected = bundle_files()
     require(set(files) == set(expected) and set(payload["plan"]["source_bindings"]) == set(expected),
             "Unexpected guard bundle members")
-    directory = Path("/var/lib/node-maintenance-cold") / payload["run_id"]
+    directory = cold_path("/var/lib/node-maintenance-cold") / payload["run_id"]
     directory.parent.mkdir(mode=0o700, exist_ok=True)
     require(directory.parent.stat().st_uid == 0 and stat.S_IMODE(directory.parent.stat().st_mode) == 0o700,
             "Cold guard parent must be root-owned 0700")
@@ -729,15 +859,16 @@ def cold_register(payload):
         output.flush()
         os.fsync(output.fileno())
     script = directory / ".github/scripts/node-maintenance-cold.py"
-    unit = "node-maintenance-cold-" + payload["run_id"]
+    unit = cold_name("node-maintenance-cold-") + payload["run_id"]
     guard = unit + "-guard"
     executable = f"/usr/bin/python3 -B {script}"
+    profile_option = " --profile worker1" if PROFILE == "worker1" else ""
     units = {
         unit + ".service": ("[Unit]\nDescription=Bound worker2 cold coordinator\n[Service]\nType=oneshot\n"
-                           f"ExecStart={executable} execute --directory {directory}\n"
+                           f"ExecStart={executable} execute --directory {directory}{profile_option}\n"
                            "TimeoutStartSec=infinity\nSendSIGKILL=no\nKillMode=process\n"),
         guard + ".service": ("[Unit]\nDescription=Worker2 cold original-state recovery guard\n[Service]\nType=oneshot\n"
-                            f"ExecStart={executable} guard --directory {directory}\n"
+                            f"ExecStart={executable} guard --directory {directory}{profile_option}\n"
                             "TimeoutStartSec=infinity\nSendSIGKILL=no\nKillMode=process\n"),
         guard + ".timer": ("[Unit]\nDescription=Independent worker2 reserve/interruption recovery\n[Timer]\n"
                           "OnBootSec=30s\nOnUnitActiveSec=30s\n"
@@ -761,7 +892,7 @@ def cold_register(payload):
             "Registered guard did not run its native storage/context self-check")
     cold_module = load_cold(script)
     coordinator = cold_module.load_runtime(directory)
-    coordinator.api.host_audit(coordinator.policy, "rishik-worker2")
+    coordinator.api.host_audit(coordinator.policy, cold_worker())
     coordinator.journal.transaction(lambda s: s.update(guard_registered=True))
     print("Cold guard registered and verified; no application was stopped.")
 
@@ -771,17 +902,20 @@ def load_cold(script):
     spec = importlib.util.spec_from_file_location("host_cold", script)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    if PROFILE == "worker1":
+        module.select_profile("worker1")
     return module
 
 
 def cold_start(c, cold, payload):
+    require_activation()
     load_peer().plan_scope(c.plan)
     def ready(state):
         c.gate(state)
         require(state["mode"] == "registered" and
                 within_deadline(state["deadline_epoch"], c.plan["outage_budget"]["recovery_reserve_seconds"]),
                 "Cold execution already started or reserve reached")
-        timer = "node-maintenance-cold-" + payload["run_id"] + "-guard.timer"
+        timer = cold_name("node-maintenance-cold-") + payload["run_id"] + "-guard.timer"
         require(command(["systemctl", "is-active", timer]) == "active"
                 and command(["systemctl", "is-enabled", timer]) == "enabled",
                 "Independent recovery guard disappeared before first app stop")
@@ -803,10 +937,11 @@ def cold_start(c, cold, payload):
                 == c.plan["bindings"][node["metadata"]["name"]]["source_version"], "RKE2 source drift")
     for row in c.plan["controllers"] + c.plan["reconciliation"] + c.plan["schedules"]:
         cold.assert_binding(c.api.get(cold.RESOURCES[row["kind"]], row["namespace"], row["name"]), row)
-    host = c.api.host_audit(c.policy, "rishik-worker2")
-    require(host["boot_id"] == c.plan["bindings"]["rishik-worker2"]["boot_id"]
-            and host["kernel"] == c.plan["bindings"]["rishik-worker2"]["kernel"]
-            and host["pending_packages"] == c.plan["bindings"]["rishik-worker2"]["pending_packages"],
+    host = c.api.host_audit(c.policy, cold_worker())
+    cold.apparmor_host(host)
+    require(host["boot_id"] == c.plan["bindings"][cold_worker()]["boot_id"]
+            and host["kernel"] == c.plan["bindings"][cold_worker()]["kernel"]
+            and host["pending_packages"] == c.plan["bindings"][cold_worker()]["pending_packages"],
             "Host/package drift before first pause")
     cold.cold_storage(c.plan, c.policy, c.api)
     cold.native_gate(c.plan, c.policy, c.api)
@@ -817,11 +952,11 @@ def cold_start(c, cold, payload):
     c.journal.transaction(start)
     print("Manual authentication complete; autonomous bound worker2 cold maintenance and protected recovery "
           "are ready. No normal late sudo is required.", flush=True)
-    command(["systemctl", "start", "--no-block", "node-maintenance-cold-" + payload["run_id"] + ".service"])
+    command(["systemctl", "start", "--no-block", cold_name("node-maintenance-cold-") + payload["run_id"] + ".service"])
 
 
 def cold_control(payload):
-    directory = Path("/var/lib/node-maintenance-cold") / payload["run_id"]
+    directory = cold_path("/var/lib/node-maintenance-cold") / payload["run_id"]
     cold = load_cold(directory / ".github/scripts/node-maintenance-cold.py")
     c = cold.load_runtime(directory)
     operation = payload["operation"]
@@ -830,12 +965,12 @@ def cold_control(payload):
             cold_start(c, cold, payload)
         except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired):
             c.request_recovery("cold-start-preflight-or-executor-failed")
-            command(["systemctl", "start", "--no-block", "node-maintenance-cold-" + payload["run_id"] + "-guard.service"])
+            command(["systemctl", "start", "--no-block", cold_name("node-maintenance-cold-") + payload["run_id"] + "-guard.service"])
             raise
     else:
         require(operation == "cold-recover", "Unsupported cold control")
         c.request_recovery("explicit-safe-recovery-command", cancel=True)
-        command(["systemctl", "start", "--no-block", "node-maintenance-cold-" + payload["run_id"] + "-guard.service"])
+        command(["systemctl", "start", "--no-block", cold_name("node-maintenance-cold-") + payload["run_id"] + "-guard.service"])
 
 
 def rke2_upgrade(payload, work):
@@ -881,29 +1016,40 @@ def rke2_upgrade(payload, work):
 
 
 def main(payload):
+    select_profile(payload.get("cold_profile", "worker2"))
     operation = payload["operation"]
+    if PROFILE == "worker1":
+        require(operation in ("audit", "cold-peer-proof", "cold-worker-status", "cold-standby",
+                              "cold-worker-finalize", "cold-status", "cold-register", "cold-worker-register",
+                              "cold-start", "cold-recover", "os", "reboot"),
+                "Unsupported future worker1 host operation")
+        if operation in ("os", "reboot"):
+            require(payload.get("cold_run_id") and payload.get("contract_sha256")
+                    and payload.get("name") == cold_worker() and payload.get("role") == "agent",
+                    "Future worker1 disruption requires the exact bound standby contract")
+            require_activation()
     if operation == "cold-peer-proof":
-        require(set(payload) == {"operation"}, "Peer proof takes no caller path/source/payload")
+        require(set(payload) == {"operation", *profile_payload()}, "Peer proof takes no caller path/source/payload")
         print(json.dumps(load_peer().local_proof()))
         return
     if operation == "cold-worker-status":
         print(json.dumps(worker_status(payload["run_id"])))
         return
     if operation == "cold-standby":
-        require(set(payload) == {"operation", "run_id"}, "Standby accepts only its bound run, no command/payload")
+        require(set(payload) == {"operation", "run_id", *profile_payload()}, "Standby accepts only its bound run, no command/payload")
         cold_standby(payload["run_id"])
         return
     if operation == "cold-worker-finalize":
-        require(set(payload) == {"operation", "run_id"}, "Finalizer accepts only its bound run, no command/payload")
+        require(set(payload) == {"operation", "run_id", *profile_payload()}, "Finalizer accepts only its bound run, no command/payload")
         cold_worker_finalize(payload["run_id"])
         return
     if operation == "cold-status":
         require(re.fullmatch("[a-f0-9]{32}", payload["run_id"]), "Invalid cold status identifier")
-        print(json.dumps(cold_public(Path("/var/lib/node-maintenance-cold-status") / (payload["run_id"] + ".json"))))
+        print(json.dumps(cold_public(cold_path("/var/lib/node-maintenance-cold-status") / (payload["run_id"] + ".json"))))
         return
     if operation == "cold-access-receipt":
         require(re.fullmatch("[a-f0-9]{32}", payload["run_id"]), "Invalid cold access identifier")
-        print(json.dumps(cold_public(Path("/var/lib/node-maintenance-cold-access") / (payload["run_id"] + ".json"))))
+        print(json.dumps(cold_public(cold_path("/var/lib/node-maintenance-cold-access") / (payload["run_id"] + ".json"))))
         return
     if operation == "cold-client-audit":
         require(socket.gethostname() == "rishik-controller", "Controller native kubectl binding required")
@@ -944,13 +1090,13 @@ def main(payload):
         if operation not in ("cold-recover", "cold-host-complete"):
             reserve(reserve_payload)
         if operation == "cold-access":
-            require(state["name"] == "rishik-worker2", "Only worker2 sudo access is selected")
+            require(state["name"] == cold_worker(), "Only the selected worker sudo access is selected")
             verified = bool(payload.get("controller_run_id"))
             if verified:
                 status = cold_peer_status(payload["controller_run_id"])
                 require(status["guard_registered"] is True and status["mode"] == "registered",
                         "Existing worker2-to-controller SSH recovery channel failed")
-            directory = Path("/var/lib/node-maintenance-cold-access")
+            directory = cold_path("/var/lib/node-maintenance-cold-access")
             directory.mkdir(mode=0o755, exist_ok=True)
             with (directory / (payload["run_id"] + ".json")).open("x") as output:
                 os.fchmod(output.fileno(), 0o444)
@@ -960,7 +1106,7 @@ def main(payload):
         if operation == "cold-register":
             cold_register(payload)
         elif operation == "cold-worker-register":
-            require(state["name"] == "rishik-worker2", "Standby belongs only on selected worker2")
+            require(state["name"] == cold_worker(), "Standby belongs only on the selected worker")
             cold_worker_register(payload)
         else:
             require(state["name"] == "rishik-controller", "Cold control belongs only on controller")
@@ -977,7 +1123,8 @@ def main(payload):
         return
     require(within_deadline(payload["deadline_epoch"], payload["recovery_reserve_seconds"]),
             "Host reached restoration reserve; do not start a disruptive step")
-    directory = Path("/var/lib/node-maintenance") / payload["run_id"]
+    directory = Path("/var/lib/node-maintenance-worker1-os" if PROFILE == "worker1"
+                     else "/var/lib/node-maintenance") / payload["run_id"]
     directory.mkdir(mode=0o700, parents=True, exist_ok=False)
     os.chmod(directory.parent, 0o700)
     journal = command(["journalctl", "-u", "rke2-" + payload["role"], "--since=-15min",
@@ -1004,9 +1151,9 @@ def main(payload):
     result.update({"run_id": payload["run_id"], "name": state["name"], "operation": operation,
                    "recovery": recovery, "completed_epoch": time.time()})
     if payload.get("contract_sha256"):
-        require(operation == "os" and payload["name"] == "rishik-worker2", "Exact standby OS receipt required")
+        require(operation == "os" and payload["name"] == cold_worker(), "Exact standby OS receipt required")
         result["contract_sha256"] = payload["contract_sha256"]
-        directory = Path("/var/lib/node-maintenance-cold-worker") / payload["cold_run_id"]
+        directory = cold_path("/var/lib/node-maintenance-cold-worker") / payload["cold_run_id"]
         def receipt(s):
             require(s["phase"] == "claimed" and s["contract_sha256"] == payload["contract_sha256"]
                     and not s.get("receipt"), "Worker package receipt is terminal/single-shot")

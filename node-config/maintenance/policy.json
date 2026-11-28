@@ -13,6 +13,62 @@
       "datastore_longhorn_sha256": "f18a875f352eb0b25785d1d4ebac22901a2179c648d3b5ae36936c329934486b"
     }
   },
+  "worker1_cold": {
+    "schema": "node-maintenance-cold-v2",
+    "worker": "rishik-worker1",
+    "status": "held-source-only-requires-fresh-native-gates",
+    "apparmor": {
+      "source_commit": "3b779c2a268e28c1290f0376af3c7d41cb3c05e9",
+      "profile_sha256": "ab34529570b7c5b3002398fd1a53d3e99a49c42a06aa511d7d9dab1cfcc4a565",
+      "containerd_sha256": "736b5acc10e84c3db4187f6df9558ba196ad4f008054263d80fb5ebd7bcf3e7b",
+      "containerd_version": "2.2.10-k3s1",
+      "containerd_revision": "20360565"
+    },
+    "historical_volumes": {
+      "pvc-4d89c9aa-74e2-4951-951b-8deec1edc4a0": {
+        "volume_uid": "2f79be03-851f-45ef-a9c2-b4366dae0bff",
+        "engine_uid": "1e95d169-dd27-4e88-8ef8-b0a405342e74",
+        "attachment_uid": "738b16ec-12f0-4373-9f11-d908102a6137",
+        "size": "1073741824",
+        "claim": "sure-finance/redis-data-sure-finance-redis-master-0",
+        "replicas": {
+          "rishik-worker1": {
+            "name": "pvc-4d89c9aa-74e2-4951-951b-8deec1edc4a0-r-9300ad74",
+            "uid": "a5eae3c2-e96d-4c69-8eed-6e6c81bfe353",
+            "data_directory": "pvc-4d89c9aa-74e2-4951-951b-8deec1edc4a0-d0891025",
+            "disk_uuid": "68abd168-0fb9-411f-b137-7754d91966b1"
+          },
+          "rishik-worker2": {
+            "name": "pvc-4d89c9aa-74e2-4951-951b-8deec1edc4a0-r-6d95dbda",
+            "uid": "83d63889-d4c3-402f-8b95-0b5fae330700",
+            "data_directory": "pvc-4d89c9aa-74e2-4951-951b-8deec1edc4a0-4d98d861",
+            "disk_uuid": "6cbfe17b-be63-4770-a9bc-aebe1643048c"
+          }
+        }
+      },
+      "pvc-9ac577de-192a-4cff-8803-e0a212d5e0d4": {
+        "volume_uid": "9518e8b2-4476-49c0-acf3-66757c60654b",
+        "engine_uid": "c2d72847-f48c-4a93-922d-e498307d35ed",
+        "attachment_uid": "44db082d-0e44-4c3b-926a-39857971da3f",
+        "size": "4294967296",
+        "claim": "sure-finance/data-sure-finance-postgresql-0",
+        "replicas": {
+          "rishik-worker1": {
+            "name": "pvc-9ac577de-192a-4cff-8803-e0a212d5e0d4-r-87fa85e4",
+            "uid": "f2fa7a4f-1546-4220-924a-cbb4d466283e",
+            "data_directory": "pvc-9ac577de-192a-4cff-8803-e0a212d5e0d4-26fa109f",
+            "disk_uuid": "68abd168-0fb9-411f-b137-7754d91966b1"
+          },
+          "rishik-worker2": {
+            "name": "pvc-9ac577de-192a-4cff-8803-e0a212d5e0d4-r-7a87cf1e",
+            "uid": "a365329b-861e-4195-ae28-f7a006e04acc",
+            "data_directory": "pvc-9ac577de-192a-4cff-8803-e0a212d5e0d4-8a463bd5",
+            "disk_uuid": "6cbfe17b-be63-4770-a9bc-aebe1643048c"
+          }
+        }
+      }
+    }
+  },
   "plex_downtime": {
     "template_sha256": "415d5743e2e5ea1d540c2c90a96c6f8f6a74c95ed4dba9f7424442739b948fc7",
     "pod_spec_sha256": "fce5fc18174beec4b05c3be300513aae721e2e642ec3cef6af5ff3f8efdb52cf"

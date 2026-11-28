@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Single-use controller/worker2 maintenance reads; operator-only SSH setup."""
+"""Single-use exact controller/selected-worker maintenance reads; operator-only setup."""
 
 import argparse
 import base64
@@ -27,6 +27,8 @@ HOME = Path("/home/rishik")
 NODES = {"rishik-controller": "192.168.1.10", "rishik-worker2": "192.168.1.12"}
 SOURCES = ("node-maintenance-peer.py", "node-maintenance-host.py")
 PROTOCOL = "node-maintenance-peer-v1"
+PROFILE = "worker2"
+PROFILE_SELECTED = None
 READ_ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
 SSHD_CONFIG = Path("/etc/ssh/sshd_config")
 SSHD_PARTS = Path("/etc/ssh/sshd_config.d")
@@ -37,6 +39,47 @@ SSHD_PROC = Path("/proc")
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
+
+
+def select_profile(name):
+    global PROFILE, PROFILE_SELECTED, NODES, PUBLIC, PRIVATE, PROTOCOL
+    require(name in ("worker2", "worker1") and PROFILE_SELECTED in (None, name), "Foreign/switching peer profile")
+    PROFILE = PROFILE_SELECTED = name
+    if name == "worker1":
+        NODES = {"rishik-controller": "192.168.1.10", "rishik-worker1": "192.168.1.11"}
+        PUBLIC, PRIVATE = Path("/etc/node-maintenance-peer-worker1"), Path("/var/lib/node-maintenance-peer-worker1")
+        PROTOCOL = "node-maintenance-peer-worker1-v2"
+
+
+def profile_fields():
+    return {"cold_profile": "worker1", "protocol": PROTOCOL} if PROFILE == "worker1" else {}
+
+
+def pair_peer(value):
+    require(value.get("node") in NODES and value.get("peer") in NODES
+            and {value["node"], value["peer"]} == set(NODES),
+            "Exact controller-plus-selected-worker pair required; never worker-to-worker")
+    require(all(value.get(k) == v for k, v in profile_fields().items()), "Foreign peer profile/protocol")
+    if PROFILE == "worker2":
+        require("cold_profile" not in value and "protocol" not in value, "Foreign future peer scope")
+    return value["peer"]
+
+
+def cold_path(value):
+    return Path(value.replace("node-maintenance-cold", "node-maintenance-worker1-cold")) if PROFILE == "worker1" else Path(value)
+
+
+def cold_name(value):
+    return value.replace("node-maintenance-cold", "node-maintenance-worker1-cold") if PROFILE == "worker1" else value
+
+
+def host_name(value):
+    return value.replace("node-maintenance-", "node-maintenance-worker1-", 1) if PROFILE == "worker1" else value
+
+
+def incoming_directory(setup_id):
+    return HOME / (".local/state/node-maintenance-peer-worker1" if PROFILE == "worker1"
+                   else ".local/state/node-maintenance-peer") / setup_id
 
 
 def sha(value):
@@ -140,7 +183,7 @@ def config():
     directory = checked(PUBLIC / setup_id, 0o755, directory=True)
     value = public_json(directory / "config.json")
     require(value["setup_id"] == setup_id and value["node"] in NODES
-            and value["peer"] == next(n for n in NODES if n != value["node"])
+            and value["peer"] == pair_peer(value)
             and (value["expires_epoch"] is None or value["expires_epoch"] == value["started_epoch"] + 86400)
             and scope_current(value), "Maintenance scope expired/clock/role drift")
     host_identity(value["node"])
@@ -162,6 +205,8 @@ def helper(value, directory):
     spec = importlib.util.spec_from_file_location("bound_peer_host", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    if PROFILE == "worker1":
+        module.select_profile("worker1")
     return module
 
 
@@ -171,6 +216,7 @@ def local_proof(require_probe=True):
     proof = {k: value[k] for k in ("setup_id", "node", "peer", "started_epoch", "expires_epoch",
                                   "source_sha256", "peer_host_fingerprint", "public_key_fingerprint",
                                   "original_boot_id", "original_kernel")}
+    proof.update(profile_fields())
     proof["incoming_key_fingerprint"] = authorization["incoming_key_fingerprint"]
     proof["ssh_policy_sha256"] = sha(canonical(authorization["policy"]))
     if require_probe:
@@ -183,6 +229,18 @@ def local_proof(require_probe=True):
 
 
 def plan_scope(plan):
+    require(set(plan.get("peer_scope", {})) == set(NODES), "Exact selected controller/worker plan peer pair required")
+    require(plan.get("action") == PROFILE + "-os-cold" and plan.get("release") is None
+            and len(plan.get("nodes", [])) == 1
+            and plan["nodes"][0]["name"] == "rishik-" + PROFILE and plan["nodes"][0]["role"] == "agent",
+            "Foreign peer run action/worker scope")
+    if PROFILE == "worker1":
+        require(plan.get("cold_profile") == PROFILE and plan.get("schema") == "node-maintenance-cold-v2"
+                and plan.get("worker_only") == "rishik-worker1" and plan.get("worker2_only") is False,
+                "Exact future worker1 peer plan schema required")
+    else:
+        require(plan.get("worker2_only") is True and "cold_profile" not in plan
+                and "worker_only" not in plan and "schema" not in plan, "Foreign legacy peer plan")
     proof = local_proof()
     expected = plan["peer_scope"][proof["node"]]
     require(proof == expected, "Approved peer identity/trust/source/expiry/probe drift")
@@ -191,7 +249,7 @@ def plan_scope(plan):
     for name, digest in proof["source_sha256"].items():
         require(plan["source_bindings"][".github/scripts/" + name] == digest, "Approved peer source drift")
     for node, peer in plan["peer_scope"].items():
-        require(node in NODES and peer["node"] == node and peer["peer"] == next(n for n in NODES if n != node)
+        require(node in NODES and peer["node"] == node and peer["peer"] == pair_peer(peer)
                 and peer["setup_id"] == proof["setup_id"] and peer["source_sha256"] == proof["source_sha256"]
                 and peer["started_epoch"] == proof["started_epoch"] and peer["expires_epoch"] == proof["expires_epoch"]
                 and peer["original_boot_id"] == plan["bindings"][node]["boot_id"]
@@ -218,11 +276,13 @@ def register_run(plan, run_id, step_id, started, deadline):
             "Peer setup expires before immutable outage deadline; block BEFORE pause")
     _, directory = config()
     grant = {"run_id": run_id, "host_step_id": step_id, "plan_sha256": sha(canonical(plan)),
-             "source_bindings": plan["source_bindings"], "started_epoch": started, "deadline_epoch": deadline}
+             "source_bindings": plan["source_bindings"], "started_epoch": started, "deadline_epoch": deadline,
+             **({"cold_profile": PROFILE, "schema": "node-maintenance-cold-v2"} if PROFILE == "worker1" else {})}
     write_new(directory / "run.json", canonical(grant))
 
 
 def parse_request(text, value):
+    pair_peer(value)
     require(isinstance(text, str) and len(text) <= 180, "Invalid maintenance request")
     match = re.fullmatch(PROTOCOL + r" ([a-f0-9]{32}) (proof|audit|controller-status|worker-status|worker-idle)"
                          r"(?: ([a-f0-9]{32}) ([a-f0-9]{32}))?", text)
@@ -236,6 +296,9 @@ def parse_request(text, value):
 
 def bound_grant(directory, run_id, step_id, expiry):
     grant = public_json(directory / "run.json")
+    if PROFILE == "worker1":
+        require(grant.get("cold_profile") == PROFILE and grant.get("schema") == "node-maintenance-cold-v2",
+                "Foreign worker1 root run grant")
     require(grant["run_id"] == run_id and grant["host_step_id"] == step_id
             and grant["started_epoch"] <= time.time()
             and (grant["deadline_epoch"] is None if expiry is None
@@ -245,9 +308,9 @@ def bound_grant(directory, run_id, step_id, expiry):
 
 
 def idle(h, run_id, step_id):
-    units = [f"node-maintenance-{step_id}-os.service", f"node-maintenance-reboot-{step_id}.timer",
-             f"node-maintenance-reboot-{step_id}.service", "reboot.target", "shutdown.target",
-             f"node-maintenance-cold-worker-{run_id}.service"]
+    units = [host_name(f"node-maintenance-{step_id}-os.service"), host_name(f"node-maintenance-reboot-{step_id}.timer"),
+             host_name(f"node-maintenance-reboot-{step_id}.service"), "reboot.target", "shutdown.target",
+             cold_name(f"node-maintenance-cold-worker-{run_id}.service")]
     states = [h.worker_unit_status(unit) for unit in units]
     require(all(s["LoadState"] in ("loaded", "not-found") and s["ActiveState"] in ("inactive", "failed")
                 and s["Job"] == "0" for s in states[:3] + states[5:]), "Bound host work still active/unknown")
@@ -284,11 +347,11 @@ def dispatch(text):
         require(all(contract[k] == grant[k] for k in grant)
                 and proof["record"]["contract_sha256"] == sha(canonical(contract)), "Worker public receipt binding drift")
         return proof
-    status = h.cold_public(Path("/var/lib/node-maintenance-cold-status") / (run_id + ".json"))
+    status = h.cold_public(cold_path("/var/lib/node-maintenance-cold-status") / (run_id + ".json"))
     require(all(status[k] == grant[k] for k in grant if k != "source_bindings")
             and status["worker_contract"]["source_bindings"] == grant["source_bindings"],
             "Controller public status binding drift")
-    unit = "node-maintenance-cold-" + run_id
+    unit = cold_name("node-maintenance-cold-") + run_id
     executor = h.worker_unit_status(unit + ".service")
     timer = h.worker_unit_status(unit + "-guard.timer")
     status.update(controller_name=socket.gethostname(), controller_boot_id=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
@@ -311,7 +374,7 @@ def request(operation, run_id=None, step_id=None):
     text = PROTOCOL + " " + value["setup_id"] + " " + operation
     if run_id is not None:
         text += " " + identifier(run_id) + " " + identifier(step_id)
-    parse_request(text, {**value, "node": value["peer"]})
+    parse_request(text, {**value, "node": value["peer"], "peer": value["node"]})
     private = checked(PRIVATE / value["setup_id"], 0o700, directory=True)
     checked(private / "identity", 0o600)
     require(checked(private / "known_hosts", 0o600).read_bytes() == known_host(value),
@@ -332,12 +395,13 @@ def request(operation, run_id=None, step_id=None):
 
 def authorized_entry(value, key):
     identifier(value["setup_id"])
-    require(value["peer"] in NODES and value["node"] in NODES and value["peer"] != value["node"],
-            "Exact authorized peer pair required")
+    pair_peer(value)
     public_key(key)
     expiry = (datetime.datetime.fromtimestamp(value["expires_epoch"], datetime.timezone.utc).strftime("%Y%m%d%H%M%SZ")
               if value["expires_epoch"] is not None else None)
-    command = f"/usr/bin/python3 -I -B {PUBLIC}/{value['setup_id']}/{SOURCES[0]} serve"
+    command = f"/usr/bin/python3 -I -B {PUBLIC.as_posix()}/{value['setup_id']}/{SOURCES[0]} serve"
+    if PROFILE == "worker1":
+        command += " --profile worker1"
     expiry_option = f',expiry-time="{expiry}"' if expiry is not None else ""
     return (f'from="{NODES[value["peer"]]}",restrict,command="{command}"{expiry_option} '
             f'{key} node-maintenance-peer:{value["setup_id"]}:{value["peer"]}')
@@ -345,7 +409,8 @@ def authorized_entry(value, key):
 
 def ssh_files(value):
     return (PUBLIC / value["setup_id"] / "incoming_authorized_keys",
-            SSHD_PARTS / ("90-node-maintenance-peer-" + value["setup_id"] + ".conf"))
+            SSHD_PARTS / (("90-node-maintenance-peer-worker1-" if PROFILE == "worker1" else "90-node-maintenance-peer-")
+                          + value["setup_id"] + ".conf"))
 
 
 def ssh_manifest(value, owned_text=None):
@@ -551,12 +616,12 @@ def remove_authorization(value, directory, record):
 
 def prepare_input(setup_id):
     identifier(setup_id)
-    incoming = HOME / ".local/state/node-maintenance-peer" / setup_id
+    incoming = incoming_directory(setup_id)
     value = json.loads((incoming / "setup.json").read_bytes())
     require(set(value) == {"setup_id", "node", "peer", "started_epoch", "expires_epoch",
-                           "peer_host_key", "peer_host_fingerprint", "source_sha256", "operator_ip"}
+                           "peer_host_key", "peer_host_fingerprint", "source_sha256", "operator_ip", *profile_fields()}
             and value["setup_id"] == setup_id and value["node"] in NODES
-            and value["peer"] == next(n for n in NODES if n != value["node"])
+            and value["peer"] == pair_peer(value)
             and isinstance(value["started_epoch"], int)
             and (value["expires_epoch"] is None or
                  (isinstance(value["expires_epoch"], int) and value["expires_epoch"] == value["started_epoch"] + 86400))
@@ -607,7 +672,7 @@ def prepare(setup_id, validated=None):
 
 def authorize():
     value, directory = config()
-    incoming = HOME / ".local/state/node-maintenance-peer" / value["setup_id"] / "peer-public-key.txt"
+    incoming = incoming_directory(value["setup_id"]) / "peer-public-key.txt"
     key = incoming.read_text().strip()
     entry = authorized_entry(value, key)
     record = {"setup_id": value["setup_id"], "expires_epoch": value["expires_epoch"], "entry": entry,
@@ -650,6 +715,7 @@ def cleanup(setup_id):
     require(public_json(PUBLIC / "current.json") == {"setup_id": setup_id}, "Foreign cleanup scope")
     directory = checked(PUBLIC / setup_id, 0o755, directory=True)
     value = public_json(directory / "config.json")
+    pair_peer(value)
     require(value["setup_id"] == setup_id
             and sha(checked(directory / SOURCES[0], 0o444).read_bytes()) == value["source_sha256"][SOURCES[0]]
             and sha(Path(__file__).read_bytes()) == value["source_sha256"][SOURCES[0]], "Exact cleanup source drift")
@@ -658,19 +724,21 @@ def cleanup(setup_id):
     if (directory / "run.json").exists():
         grant = public_json(directory / "run.json")
         if value["node"] == "rishik-controller":
-            status = h.cold_public(Path("/var/lib/node-maintenance-cold-status") / (grant["run_id"] + ".json"))
+            status = h.cold_public(cold_path("/var/lib/node-maintenance-cold-status") / (grant["run_id"] + ".json"))
+            if PROFILE == "worker1":
+                h.contract_scope(status["worker_contract"])
             require(status["completed"] is True
                     and all(status["worker_contract"][k] == grant[k] for k in grant),
                     "Live/blocked/foreign controller run; retain channel")
             for suffix in (".service", "-guard.service"):
-                unit = "node-maintenance-cold-" + grant["run_id"] + suffix
+                unit = cold_name("node-maintenance-cold-") + grant["run_id"] + suffix
                 native = h.worker_unit_status(unit)
                 require(native["LoadState"] == "loaded" and native["ActiveState"] in ("inactive", "failed")
                         and native["Job"] == "0" and native["FragmentPath"] == "/etc/systemd/system/" + unit,
                         "Controller units still active; retain channel")
                 require(native["MainPID"] == "0" and native["ControlPID"] == "0", "Controller service children active")
                 h.worker_cgroup_empty(unit, native)
-            timer = "node-maintenance-cold-" + grant["run_id"] + "-guard.timer"
+            timer = cold_name("node-maintenance-cold-") + grant["run_id"] + "-guard.timer"
             native = h.worker_unit_status(timer)
             require(native["LoadState"] == "loaded" and native["Job"] == "0"
                     and native["FragmentPath"] == "/etc/systemd/system/" + timer,
@@ -686,7 +754,7 @@ def cleanup(setup_id):
                         "Controller recovery not terminal; retain still-valid peer channel")
             idle(h, grant["run_id"], grant["host_step_id"])
             for suffix in ("-finalize.service", "-finalize.timer"):
-                native = h.worker_unit_status("node-maintenance-cold-worker-" + grant["run_id"] + suffix)
+                native = h.worker_unit_status(cold_name("node-maintenance-cold-worker-") + grant["run_id"] + suffix)
                 require(native["ActiveState"] in ("inactive", "failed") and native["Job"] == "0",
                         "Worker finalizer still active; retain channel")
     authorization = directory / "authorization.json"
@@ -708,7 +776,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=("serve", "prepare", "authorize", "probe", "cleanup"))
     parser.add_argument("--setup-id")
+    parser.add_argument("--profile", choices=("worker2", "worker1"), default="worker2")
     args = parser.parse_args()
+    select_profile(args.profile)
     if args.operation == "serve":
         require(args.setup_id is None and os.geteuid() == account().pw_uid
                 and "SSH_TTY" not in os.environ, "Incoming protocol is existing non-root rishik only; no PTY")

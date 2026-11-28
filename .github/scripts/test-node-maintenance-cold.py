@@ -136,6 +136,7 @@ class FakeAPI:
     """Simulated API controllers actually undo unsafe ordering in this fixture."""
     def __init__(self, policy):
         self.policy, self.resources, self.events, self.fail = policy, {}, [], None
+        self.cold = c
         self.host_boot = "old-worker2"
         self.plan = None
 
@@ -156,6 +157,7 @@ class FakeAPI:
         return rows[0]
 
     def kube(self, *args):
+        c = self.cold
         self.events.append(("kube", args))
         if args[:1] == ("cordon",):
             self.get("nodes", name=c.WORKER)["spec"]["unschedulable"] = True
@@ -197,6 +199,7 @@ class FakeAPI:
         return ""
 
     def patch(self, row, value, operations, dry_run=False):
+        c = self.cold
         if dry_run:
             result = copy.deepcopy(value)
             for op in operations:
@@ -300,7 +303,10 @@ class FakeAPI:
         return {r["metadata"]["uid"]: r for r in self.items("replicasets")}
 
     def host_audit(self, policy, name):
-        return {"boot_id": self.host_boot, "kernel": policy["kernel"], "default_target": "multi-user.target"}
+        result = {"boot_id": self.host_boot, "kernel": policy["kernel"], "default_target": "multi-user.target"}
+        if self.cold.h.PROFILE == "worker1":
+            result.update(name=name, apparmor=self.cold.h.apparmor_binding())
+        return result
 
     def host_idle(self, policy, step_id, run_id=None):
         # systemd-run's transient units live under /run and vanish at reboot.
@@ -312,10 +318,13 @@ class FakeAPI:
                 "unit_sha256": self.worker_unit_sha256, "finalizer": copy.deepcopy(self.finalizer)}
 
 
-def fixture(hpa_behavior=None, handler_suspend=False, timing="bounded"):
+def fixture(hpa_behavior=None, handler_suspend=False, timing="bounded", source=None):
+    c = source or globals()["c"]
     policy = json.loads(c.m.POLICY.read_text())
     policy["maintenance_timing"] = timing
+    policy = c.m.profile_policy(policy, c.h.PROFILE)
     api = FakeAPI(policy)
+    api.cold = c
     sts = {"plex-plex-media-server", "alertmanager-kube-prometheus-stack-alertmanager", "loki",
            "prometheus-kube-prometheus-stack-prometheus", "paperless-paperless-ngx-postgresql",
            "paperless-paperless-ngx-redis", "sure-finance-maybe-finance-postgresql"}
@@ -486,28 +495,52 @@ def fixture(hpa_behavior=None, handler_suspend=False, timing="bounded"):
                      {"minAvailable": "50%", "selector": {"matchLabels": {"app": app}}}))
         pdb["status"] = {"observedGeneration": 1, "disruptionsAllowed": 0}
     claims = []
+    if c.h.PROFILE == "worker1":
+        for node in ("rishik-worker1", "rishik-worker2"):
+            uuid = next(iter(policy["worker1_cold"]["historical_volumes"].values()))["replicas"][node]["disk_uuid"]
+            disk = api.add("nodes.longhorn.io", obj("Node", "storage", node, {
+                "disks": {"default": {"path": "/var/lib/longhorn", "allowScheduling": True, "storageReserved": 290}}}))
+            disk["status"] = {"diskStatus": {"default": {"diskUUID": uuid, "storageMaximum": 1000}}}
     names = ["pvc-c200e7ff-e182-45e6-9523-c2fac869df7c", "regular-fixture", *policy["quarantined_volumes"]]
     for index, name in enumerate(names):
         quarantine = name in policy["quarantined_volumes"]
         volume = api.add("volumes.longhorn.io", obj("Volume", "storage", name,
                          {"numberOfReplicas": 2, "nodeID": "", "dataEngine": "v1"}))
         volume["status"] = {"state": "detached", "currentNodeID": "", "robustness": "healthy"}
+        historical = policy["worker1_cold"]["historical_volumes"].get(name) if c.h.PROFILE == "worker1" else None
+        if historical:
+            volume["metadata"]["uid"] = historical["volume_uid"]
+            volume["spec"].update(size=historical["size"], image="docker.io/longhornio/longhorn-engine:v1.12.1")
         mode_map = {}
-        for node in ([c.PEER] if quarantine else [c.PEER, c.WORKER]):
+        for node in ([c.PEER] if quarantine and not historical else [c.PEER, c.WORKER]):
             replica = api.add("replicas.longhorn.io", obj("Replica", "storage", name + "-" + node, {
                 "volumeName": name, "nodeID": node, "active": True, "healthyAt": "2026-11-20T00:00:00Z",
                 "lastHealthyAt": "2026-11-20T00:00:00Z", "failedAt": "", "lastFailedAt": "",
                 "dataDirectoryName": "fixture-directory-" + name, "desireState": "stopped", "dataEngine": "v1"}))
             replica["status"] = {"currentState": "stopped", "instanceManagerName": "", "starting": False}
+            if historical:
+                binding = historical["replicas"][node]
+                replica["metadata"].update(name=binding["name"], uid=binding["uid"])
+                replica["spec"].update(dataDirectoryName=binding["data_directory"], diskID=binding["disk_uuid"],
+                                       diskPath="/var/lib/longhorn", image="docker.io/longhornio/longhorn-engine:v1.12.1")
             mode_map[replica["metadata"]["name"]] = "RW"
         engine = api.add("engines.longhorn.io", obj("Engine", "storage", name + "-engine",
-                        {"volumeName": name, "salvageRequested": quarantine, "desireState": "stopped"}))
+                        {"volumeName": name, "salvageRequested": quarantine and not historical, "desireState": "stopped"}))
         engine["status"] = {"currentState": "stopped", "salvageExecuted": False, "replicaModeMap": mode_map}
-        api.add("volumeattachments.longhorn.io", obj("VolumeAttachment", "storage", name, {"attachmentTickets": {}}))
+        attachment = api.add("volumeattachments.longhorn.io", obj("VolumeAttachment", "storage", name, {"attachmentTickets": {}}))
         pvc_name = "sure-upgrade-20261123-encrypted" if index == 0 else "claim-" + name
+        if historical:
+            engine["metadata"]["uid"] = historical["engine_uid"]
+            engine["spec"]["image"] = "docker.io/longhornio/longhorn-engine:v1.12.1"
+            attachment["metadata"]["uid"] = historical["attachment_uid"]
+            pvc_name = historical["claim"].split("/", 1)[1]
         pvc = api.add("persistentvolumeclaims", obj("PersistentVolumeClaim", "sure-finance", pvc_name, {"volumeName": name}))
         pv = api.add("persistentvolumes", obj("PersistentVolume", "", name,
                      {"csi": {"driver": "driver.longhorn.io", "volumeHandle": name}}))
+        if historical:
+            pv["spec"].update(persistentVolumeReclaimPolicy="Retain", claimRef={
+                "namespace": "sure-finance", "name": pvc_name, "uid": pvc["metadata"]["uid"]})
+            pv["status"]["phase"] = pvc["status"]["phase"] = "Bound"
         claims.append({"namespace": "sure-finance", "pvc": pvc_name, "pvc_uid": pvc["metadata"]["uid"],
                        "pv": name, "pv_uid": pv["metadata"]["uid"], "volume": name})
     api.add("namespace", obj("Namespace", "", "kube-system", {}))
@@ -518,12 +551,14 @@ def fixture(hpa_behavior=None, handler_suspend=False, timing="bounded"):
                  "reconciliation": [c.suspend_binding(o) for o in reconciliation], "claims": claims, "storage_users": [],
                  "cluster_uid": api.get("namespace", name="kube-system")["metadata"]["uid"],
                  "blockers": [], "baseline_health": {"quarantine": {}}}
-    with patch.object(c.m, "get", side_effect=api.get):
+    with patch.object(c.m, "get", side_effect=api.get), patch.object(c.m, "items", side_effect=api.items):
         inventory["baseline_health"]["quarantine"] = c.m.quarantine_state(policy, api.items("volumes.longhorn.io"),
                                                                          api.items("engines.longhorn.io"), api.items("replicas.longhorn.io"))
     host = {"name": c.WORKER, "os": "ubuntu", "os_version": policy["ubuntu_lts"], "architecture": "x86_64",
             "kernel_metapackage_installed": True, "root_free_bytes": 10 * 1024**3, "boot_free_bytes": 1024**3,
             "memory_available_bytes": 10 * 1024**3, "sunreclaim_bytes": 0, "apt_metadata_epoch": time.time()}
+    if c.h.PROFILE == "worker1":
+        host["apparmor"] = c.h.apparmor_binding()
     baseline = {"nodes": [n for n in policy["nodes"] if n["name"] == c.WORKER],
                 "kubectl": {"client": "v1.35.10", "server": "v1.35.10+rke2r1"},
                 "bindings": {n["name"]: {"boot_id": "old-worker2" if n["name"] == c.WORKER else "old-other",
@@ -543,6 +578,8 @@ def fixture(hpa_behavior=None, handler_suspend=False, timing="bounded"):
                             "public_key_fingerprint": "SHA256:" + str(index) * 43,
                             "incoming_key_fingerprint": "SHA256:" + str(1 - index) * 43,
                             "peer_host_fingerprint": "SHA256:" + "h" * 43}
+        if c.h.PROFILE == "worker1":
+            peer_scope[node].update(cold_profile="worker1", protocol="node-maintenance-peer-worker1-v2")
     peer_probes = {node: {"config_sha256": "a" * 64, "verified_epoch": time.time(),
                           "peer_proof_sha256": c.sha(c.canonical(peer_scope[proof["peer"]]))}
                    for node, proof in peer_scope.items()}
@@ -574,7 +611,7 @@ def fixture(hpa_behavior=None, handler_suspend=False, timing="bounded"):
         "original_host": {k: contract["bindings"][c.WORKER][k] for k in ("boot_id", "kernel", "pending_packages")},
         "finalizer_verified_epoch": start,
     })
-    unit = "node-maintenance-cold-worker-" + state["run_id"]
+    unit = c.h.cold_name("node-maintenance-cold-worker-") + state["run_id"]
     api.worker_native = {"LoadState": "loaded", "ActiveState": "active", "Job": "0", "MainPID": "1234",
                          "ControlPID": "0", "User": "root", "ControlGroup": "/system.slice/" + unit + ".service",
                          "FragmentPath": "/run/systemd/system/" + unit + ".service"}
@@ -3659,6 +3696,253 @@ class ColdTests(unittest.TestCase):
                                              {"hostPath": {"path": "/not-reviewed"}}))
         with self.assertRaisesRegex(RuntimeError, "Locality-constrained"):
             c.migration_snapshot(self.plan, self.policy, self.api)
+
+
+class Worker1Tests(unittest.TestCase):
+    def setUp(self):
+        self.c = load("worker1_cold_test", "node-maintenance-cold.py")
+        self.c.select_profile("worker1")
+        self.policy, self.api, self.plan, self.approval, self.journal = fixture(
+            timing="operation", source=self.c)
+        self.peer = self.c.peer()
+
+    @contextmanager
+    def api_reads(self):
+        with patch.object(self.c.m, "get", side_effect=self.api.get), \
+                patch.object(self.c.m, "items", side_effect=self.api.items):
+            yield
+
+    def historical_guard(self):
+        with self.api_reads():
+            return self.c.m.quarantine_state(self.policy, self.api.items("volumes.longhorn.io"),
+                self.api.items("engines.longhorn.io"), self.api.items("replicas.longhorn.io"))
+
+    def test_explicit_selector_and_scopes_never_fall_back_to_worker2_or_fleet(self):
+        with self.assertRaisesRegex(RuntimeError, "unresolved"):
+            self.c.check_plan(self.plan, self.approval, self.policy, self.api)
+        for field, value in (("action", "worker2-os-cold"), ("worker2_only", True),
+                             ("worker_only", "rishik-worker2"), ("cold_profile", "worker2"),
+                             ("schema", "node-maintenance-cold-v1"), ("release", {"version": "v1.36.6+rke2r1"}),
+                             ("nodes", self.policy["nodes"])):
+            wrong = {**self.plan, field: value}
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                self.c.check_plan(wrong, self.c.sha(self.c.canonical(wrong)), self.policy, self.api)
+        with self.assertRaises(RuntimeError):
+            c.check_plan(self.plan, self.approval, self.policy, self.api)
+        with self.assertRaises(RuntimeError):
+            self.c.select_profile("worker2")
+        with self.assertRaises(RuntimeError):
+            self.c.m.build_plan(self.policy, "rke2", None, {}, worker_only="rishik-worker1")
+        with self.assertRaises(RuntimeError):
+            self.c.m.build_plan(self.policy, "os", None, {}, worker2_only=True, worker_only="rishik-worker1")
+
+    def test_prelock_comparison_cannot_mutate_on_a_changed_worker1_plan(self):
+        fresh = copy.deepcopy(self.plan)
+        fresh["bindings"]["rishik-worker1"]["pending_packages"] = ["changed"]
+        with patch.object(self.c.sys, "stdin", SimpleNamespace(isatty=lambda: True)), \
+                patch.object(self.c.sys, "stdout", SimpleNamespace(isatty=lambda: True)), \
+                patch.object(self.c.h, "activation_problem", return_value=None), \
+                patch.object(self.c, "check_plan"), patch.object(self.c, "build_plan", return_value=fresh), \
+                patch.object(self.c.m, "kube") as kube, patch.object(self.c.m, "remote") as remote:
+            with self.assertRaisesRegex(RuntimeError, "Fresh exact"):
+                self.c.apply(self.plan, self.approval, self.policy, "/off-node", True)
+            kube.assert_not_called()
+            remote.assert_not_called()
+
+    def test_physical_instance_manager_mapping_and_native_release_return(self):
+        self.assertEqual(self.plan["native"]["rishik-worker1"]["name"],
+                         "instance-manager-ecde826c8c6fccf5ad1dae442d1de064")
+        self.assertEqual(self.plan["native"]["rishik-worker2"]["name"],
+                         "instance-manager-450c2767cbf12dc65f11345105b360d4")
+        with self.api_reads():
+            self.api.kube("cordon", self.c.WORKER)
+            self.c.native_gate(self.plan, self.policy, self.api, released=True)
+            self.api.kube("uncordon", self.c.WORKER)
+            self.c.native_gate(self.plan, self.policy, self.api, returned=True)
+        foreign = self.api.get("instancemanagers.longhorn.io", "storage", self.c.IM_NAMES[self.c.PEER])
+        foreign["spec"]["nodeID"] = self.c.WORKER
+        with self.assertRaisesRegex(RuntimeError, "binding drift"):
+            self.c.native_gate(self.plan, self.policy, self.api, returned=True)
+
+    def test_preserved_historical_pairs_reject_replacement_missing_and_duplicate_nodes(self):
+        self.assertEqual(len(self.historical_guard()), 2)
+        original = copy.deepcopy(self.api.resources)
+        name = next(iter(self.policy["worker1_cold"]["historical_volumes"]))
+        for change in ("uid", "missing", "node", "directory", "disk", "image", "healthy", "salvage", "ticket"):
+            self.api.resources = copy.deepcopy(original)
+            copies = [r for r in self.api.items("replicas.longhorn.io") if r["spec"]["volumeName"] == name]
+            if change == "missing":
+                self.api.resources["replicas.longhorn.io"].remove(copies[0])
+            elif change == "uid":
+                copies[0]["metadata"]["uid"] = "replacement"
+            elif change == "salvage":
+                self.api.get("engines.longhorn.io", "storage", name + "-engine")["spec"]["salvageRequested"] = True
+            elif change == "ticket":
+                self.api.get("volumeattachments.longhorn.io", "storage", name)["spec"]["attachmentTickets"] = {"foreign": {}}
+            else:
+                field, value = {"node": ("nodeID", copies[1]["spec"]["nodeID"]),
+                                "directory": ("dataDirectoryName", "replacement"),
+                                "disk": ("diskID", "replacement"), "image": ("image", "unreviewed"),
+                                "healthy": ("healthyAt", "")}[change]
+                copies[0]["spec"][field] = value
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                self.historical_guard()
+
+    def test_actual_all_namespace_consumers_include_aliases_and_terminated_pods(self):
+        self.historical_guard()
+        name = next(iter(self.policy["worker1_cold"]["historical_volumes"]))
+        pvc = self.api.add("persistentvolumeclaims", obj("PersistentVolumeClaim", "outside-cohort", "alias",
+                                                        {"volumeName": name}))
+        pod = self.api.add("pods", obj("Pod", "outside-cohort", "retained-consumer", {
+            "volumes": [{"name": "data", "persistentVolumeClaim": {"claimName": pvc["metadata"]["name"]}}]}))
+        pod["status"]["phase"] = "Succeeded"
+        with self.assertRaisesRegex(RuntimeError, "all-namespace Pod consumer"):
+            self.historical_guard()
+        with patch.object(self.c.m, "kube", return_value='{"items": []}') as kube:
+            self.c.m.items("pods")
+        self.assertEqual(kube.call_args.args, ("get", "pods", "-A", "-o", "json"))
+
+    def test_retain_disk_reservation_and_snapshot_guards_are_continuous(self):
+        with self.api_reads():
+            self.c.cold_storage(self.plan, self.policy, self.api, detached=True)
+        node = self.api.get("nodes.longhorn.io", "storage", "rishik-worker2")
+        node["spec"]["disks"]["default"]["storageReserved"] = 289
+        with self.api_reads(), self.assertRaisesRegex(RuntimeError, "29-percent"):
+            self.c.cold_storage(self.plan, self.policy, self.api)
+        node["spec"]["disks"]["default"]["storageReserved"] = 290
+        snapshot = self.api.add("snapshots.longhorn.io", obj("Snapshot", "storage", "deleting", {"remove": True}))
+        with self.api_reads(), self.assertRaisesRegex(RuntimeError, "Snapshot CRs"):
+            self.c.cold_storage(self.plan, self.policy, self.api)
+        self.api.resources["snapshots.longhorn.io"].remove(snapshot)
+        name = next(iter(self.policy["worker1_cold"]["historical_volumes"]))
+        self.api.get("persistentvolumes", name=name)["spec"]["persistentVolumeReclaimPolicy"] = "Delete"
+        with self.assertRaisesRegex(RuntimeError, "Retain"):
+            self.historical_guard()
+
+    def test_pair_protocol_and_proofs_reject_legacy_and_three_node_topologies(self):
+        self.c.check_peer_scope(self.plan)
+        value = {"setup_id": "3" * 32, "node": "rishik-controller", "peer": "rishik-worker1",
+                 **self.peer.profile_fields()}
+        text = self.peer.PROTOCOL + " " + value["setup_id"] + " proof"
+        self.assertEqual(self.peer.parse_request(text, value), ("proof", None, None))
+        for wrong in ({**value, "node": "rishik-worker2"}, {**value, "peer": "rishik-worker2"},
+                      {**value, "node": "rishik-worker1"}, {**value, "protocol": "node-maintenance-peer-v1"}):
+            with self.subTest(wrong=wrong), self.assertRaises(RuntimeError):
+                self.peer.parse_request(text, wrong)
+        with self.assertRaises(RuntimeError):
+            self.peer.parse_request(text.replace(self.peer.PROTOCOL, "node-maintenance-peer-v1"), value)
+        wrong = copy.deepcopy(self.plan)
+        wrong["peer_scope"]["rishik-worker2"] = wrong["peer_scope"]["rishik-worker1"]
+        with self.assertRaises(RuntimeError):
+            self.c.check_peer_scope(wrong)
+        with self.assertRaises(RuntimeError):
+            self.peer.plan_scope(wrong)
+        wrong = copy.deepcopy(self.plan)
+        wrong["peer_scope"]["rishik-worker1"].pop("protocol")
+        with self.assertRaises(RuntimeError):
+            self.c.check_peer_scope(wrong)
+
+    def test_host_standby_launch_and_revocation_bind_the_selected_worker_contract(self):
+        host = self.c.h
+        contract = self.journal.read()["worker_contract"]
+        now = time.time()
+        status = {**self.journal.read(), "worker_contract": contract,
+                  "controller_name": "rishik-controller", "controller_boot_id": self.plan["bindings"]["rishik-controller"]["boot_id"],
+                  "controller_kernel": self.plan["bindings"]["rishik-controller"]["kernel"],
+                  "live_source_bindings": contract["source_bindings"], "executor_active": True,
+                  "guard_active": True, "guard_enabled": True, "guard_verified_epoch": now,
+                  "last_epoch": now, "phase": "awaiting-host", "host_started": True,
+                  "host_reboot_authorized": True, "host_native_gate_epoch": now}
+        self.assertEqual(host.standby_peer(contract, status, now), "claim")
+        self.assertEqual(host.standby_peer(contract, {**status, "host_slot_cancelled": True}, now), "cancelled")
+        wrong = copy.deepcopy(contract)
+        wrong["os_payload"]["name"] = "rishik-worker2"
+        with self.assertRaises(RuntimeError):
+            host.standby_peer(wrong, status, now)
+        with self.assertRaises(RuntimeError):
+            host.standby_peer(contract, {**status, "controller_boot_id": "rebooted-controller"}, now)
+        with self.assertRaises(RuntimeError):
+            host.standby_peer(contract, {**status, "host_native_gate_epoch": now - 60}, now)
+        self.c.worker_ready(self.api.worker_status(self.policy, contract["run_id"]), contract, now)
+
+    def test_root_run_grants_cannot_reuse_legacy_schema_or_change_the_operation_clock(self):
+        state = self.journal.read()
+        grant = {k: state["worker_contract"][k] for k in
+                 ("run_id", "host_step_id", "plan_sha256", "source_bindings", "started_epoch",
+                  "deadline_epoch", "cold_profile", "schema")}
+        with patch.object(self.peer, "public_json", return_value=grant):
+            self.assertEqual(self.peer.bound_grant(Path("unused"), grant["run_id"], grant["host_step_id"], None), grant)
+        for field, value in (("cold_profile", "worker2"), ("schema", "node-maintenance-cold-v1"),
+                             ("deadline_epoch", grant["started_epoch"] + 43200), ("host_step_id", "4" * 32)):
+            with self.subTest(field=field), patch.object(self.peer, "public_json", return_value={**grant, field: value}), \
+                    self.assertRaises(RuntimeError):
+                self.peer.bound_grant(Path("unused"), grant["run_id"], grant["host_step_id"], None)
+
+    def test_future_host_and_peer_paths_cannot_reuse_issued_cleanup_or_runtime(self):
+        contract = self.journal.read()["worker_contract"]
+        unit = self.c.worker_unit(contract)
+        self.assertIn("/var/lib/node-maintenance-worker1-cold-worker/", unit)
+        payload = json.loads(base64.b64decode(shlex.split(unit.split("ExecStart=", 1)[1].splitlines()[0])[-1]))
+        self.assertEqual(payload["cold_profile"], "worker1")
+        finalizers = self.c.worker_finalizer_units(contract)
+        self.assertTrue(all(name.startswith("node-maintenance-worker1-cold-worker-") for name in finalizers))
+        value = {"setup_id": "3" * 32, "node": "rishik-controller", "peer": "rishik-worker1",
+                 "expires_epoch": None, **self.peer.profile_fields()}
+        with patch.object(self.peer, "public_key"):
+            entry = self.peer.authorized_entry(value, "public-key-fixture")
+        self.assertIn("/etc/node-maintenance-peer-worker1/", entry)
+        self.assertIn("serve --profile worker1", entry)
+        self.assertIn('from="192.168.1.11"', entry)
+        payload = self.c.controller_payload(self.plan, self.policy, contract["run_id"], "cold-recover",
+                                            contract["started_epoch"], None)
+        self.assertEqual(payload["cold_profile"], "worker1")
+        with patch.object(self.c.h, "audit") as audit, self.assertRaises(RuntimeError):
+            self.c.h.main({"operation": "os", "cold_profile": "worker1", "name": "rishik-worker1"})
+        audit.assert_not_called()
+
+    def test_worker1_activation_is_held_before_transport_lock_or_disruption(self):
+        self.assertIn(self.c.h.activation_problem(), self.plan["blockers"])
+        with patch.object(self.c.m, "kube") as kube, patch.object(self.c.m, "remote") as remote:
+            with self.assertRaisesRegex(RuntimeError, "post-boot AppArmor canary producer"):
+                self.c.apply(self.plan, self.approval, self.policy, "/off-node", True)
+            kube.assert_not_called()
+            remote.assert_not_called()
+        with patch.object(self.c.h, "load_peer") as peer:
+            with self.assertRaisesRegex(RuntimeError, "activation held"):
+                self.c.h.cold_start(None, None, {})
+            peer.assert_not_called()
+
+    def test_native_apparmor_evidence_is_boot_kernel_runtime_and_denial_bound(self):
+        host = self.c.h
+        proof = {"schema": "worker1-apparmor-native-v1", "node": "rishik-worker1",
+                 "boot_id": "original", "kernel": "7.0.0-38-generic", "binding": host.apparmor_binding(),
+                 "uid": 70, "self_signal": True, "protected_read_denied": True,
+                 "no_storage": True, "no_token": True, "verified_epoch": time.time()}
+        host.apparmor_evidence(proof, "original", "7.0.0-38-generic")
+        for boot, kernel in (("new-boot", proof["kernel"]), (proof["boot_id"], "7.0.0-44-generic")):
+            with self.assertRaises(RuntimeError):
+                host.apparmor_evidence(proof, boot, kernel)
+        for field, value in (("protected_read_denied", False), ("self_signal", False), ("no_storage", False),
+                             ("uid", 0), ("binding", {**proof["binding"], "containerd_revision": "changed"})):
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                host.apparmor_evidence({**proof, field: value}, proof["boot_id"], proof["kernel"])
+
+    def test_host_return_and_recovery_never_accept_missing_signal_protection(self):
+        coordinator = self.c.Coordinator(self.plan, self.approval, self.policy, self.journal, self.api)
+        state = self.journal.read()
+        state.update(host_started=True, host_packages_complete=True, host_receipt={
+            "contract_sha256": state["worker_contract_sha256"]})
+        host = {"name": self.c.WORKER, "boot_id": "new-boot", "kernel": self.policy["kernel"],
+                "default_target": "multi-user.target", "apparmor": self.c.h.apparmor_binding()}
+        coordinator.host_return_proof(state, host)
+        for wrong in ({**host, "name": "rishik-worker2"}, {**host, "apparmor": None},
+                      {**host, "boot_id": self.plan["bindings"][self.c.WORKER]["boot_id"]}):
+            with self.assertRaises(RuntimeError):
+                coordinator.host_return_proof(state, wrong)
+        with patch.object(self.api, "host_audit", return_value={**host, "apparmor": None}), \
+                patch.object(self.c, "cold_storage") as storage, self.assertRaises(RuntimeError):
+            coordinator.full_health()
+        storage.assert_not_called()
 
 
 if __name__ == "__main__":

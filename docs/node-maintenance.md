@@ -1227,3 +1227,104 @@ deadline. Drift still fails closed.
 No drain, package transaction, reboot, renewed outage window, controller
 uncordon, Kured activation or Sure migration is authorized by this cleanup.
 Fresh maintenance requires its own eligible, approved plan after both cleanups.
+
+## Future worker1 cold profile (source-only, activation held)
+
+The shared lifecycle now has an explicit `worker1` selector, not a substitution
+of worker names in an issued worker2 plan. Future CLI entry points are:
+
+```powershell
+python -B .github\scripts\node-maintenance.py cold-plan --profile worker1 --output <new-plan-path>
+python -B .github\scripts\node-maintenance.py cold-apply --profile worker1 --plan <new-plan-path> --approve <new-hash> --recovery-directory <verified-off-node-directory> --token-backup-confirmed
+python -B .github\scripts\node-maintenance.py cold-recover --profile worker1 --run-id <new-run-id>
+```
+
+These are future interfaces, **not authorization or instructions to execute
+maintenance now**. `cold-apply`, controller/worker registration, executor start
+and worker OS/reboot execution are currently source-hard-held. Removing a
+blocker from plan JSON or changing a payload flag cannot release that hold.
+The missing coupling is a reviewed, source-bound **post-boot native AppArmor
+canary producer**. Without it, the existing autonomous recovery lifecycle
+would have to wait for new manual evidence after reboot. Integrate and genuinely
+validate that producer before removing the source hold; there is no
+configuration switch or fallback that grants readiness.
+
+Worker1 plans use `schema: node-maintenance-cold-v2`,
+`cold_profile: worker1`, `worker_only: rishik-worker1`,
+`worker2_only: false`, and `action: worker1-os-cold`. They bind exactly one
+agent node from policy and the exact controller/worker1 restricted-read pair.
+The ordinary runner rejects this schema; it cannot become a fleet or RKE2 run.
+The internal runner selector exists only to construct the cold baseline.
+Pre-lock comparison still includes all host, peer, package, storage, migration,
+admission and restoration bindings. Normal drain/PDB/native Longhorn gates,
+source-bound standbys/finalizers, independent recovery, genuine host return and
+terminal peer closure remain required.
+
+The peer helper requires `--profile worker1` on **every** future setup,
+authorization, probe, serve and cleanup invocation. Its setup JSON adds
+`cold_profile: worker1` and `protocol: node-maintenance-peer-worker1-v2`.
+The only pair is controller `.10` plus selected worker1 `.11`; worker2 `.12`
+is the preserved storage/workload peer, not the restricted SSH endpoint.
+Three-node scopes, worker-to-worker pairs, v1 protocol/proofs and profile
+switching fail closed. Fresh namespaces are:
+
+| Purpose | Worker1 future namespace |
+| --- | --- |
+| Peer public/private/staging | `/etc/node-maintenance-peer-worker1`, `/var/lib/node-maintenance-peer-worker1`, `/home/rishik/.local/state/node-maintenance-peer-worker1` |
+| Bound bundle staging | `/home/rishik/.local/state/node-maintenance-worker1-cold/<new-run-id>` |
+| Controller journal/status | `/var/lib/node-maintenance-worker1-cold`, `/var/lib/node-maintenance-worker1-cold-status` |
+| Worker standby/status | `/var/lib/node-maintenance-worker1-cold-worker`, `/var/lib/node-maintenance-worker1-cold-worker-status` |
+| Host OS evidence | `/var/lib/node-maintenance-worker1-os/<new-step-id>` |
+| Controller/worker units | `node-maintenance-worker1-cold-<run-id>`, `node-maintenance-worker1-cold-worker-<run-id>` |
+| Deferred host units | `node-maintenance-worker1-reboot-<step-id>` |
+
+The six bundle members remain shared, but the complete new plan, raw source
+digests, physical node, setup/run/step IDs, protocol, grants and fresh paths bind
+every future copy. The physical IM mapping never swaps roles: worker1 is
+`instance-manager-ecde826c8c6fccf5ad1dae442d1de064`; worker2 is
+`instance-manager-450c2767cbf12dc65f11345105b360d4`. Future cleanup uses only
+its newly bound peer helper after terminal/quiescent proofs. **Do not rewrite
+or reuse issued cancel/terminal-cleanup helpers or old sources/journals.**
+
+Only worker1's policy activates the preserved-two-copy historical guard.
+`worker1_cold.historical_volumes` records the exact Redis/PostgreSQL volume,
+engine, attachment, replica UIDs/names, original/new physical directories,
+disk UUIDs, sizes and Retain claim bindings. Both copies must remain healthy,
+active, stopped and on different workers, with native `salvageRequested=false`,
+no tickets and no Pod consumers. The consumer guard really lists `pods -A`
+and all PVCs/PVs, including other namespaces, alias claims and retained
+terminated Pods. Deleting/removing Snapshot CRs block the future profile.
+Current physical disk specifications are hash-bound and worker2's reserved
+storage must remain at least 29% of that disk's reported maximum. Nothing
+reduces desired replicas, relaxes last-copy/PDB rules, removes reservations,
+attaches historical volumes or reads Sure's separate encryption key.
+The new plan binds **current** metadata; old pre-preservation fingerprints are
+not asserted unchanged. Off-node encrypted backup verification is not a
+database restore test.
+
+Worker1 host reads additionally verify the canonical LF AppArmor source SHA
+`ab34529570b7c5b3002398fd1a53d3e99a49c42a06aa511d7d9dab1cfcc4a565`,
+containerd binary SHA
+`736b5acc10e84c3db4187f6df9558ba196ad4f008054263d80fb5ebd7bcf3e7b`,
+version `2.2.10-k3s1`/revision `20360565`, enabled/active AppArmor and kernel
+profile enforcement. The candidate binary path is the RKE2
+`data/current/bin/containerd` path and requires genuine native validation.
+No controller repair or runtime/profile fallback is authorized.
+
+The independent native producer must supply a root-owned regular mode-0444
+receipt at `/var/lib/node-maintenance-worker1-cold-apparmor/<actual-boot-id>.json`.
+The receipt directory must itself be root-owned, nonsymlink mode-0755.
+Its proposed `worker1-apparmor-native-v1` schema contains `node`, `boot_id`,
+`kernel`, `binding` (the five fields in `worker1_cold.apparmor`), `verified_epoch`,
+`uid: 70`, and true `self_signal`, `protected_read_denied`, `no_storage`,
+`no_token`. A kernel38 receipt cannot satisfy a new kernel44 boot. These fields
+describe genuinely executed canaries, **not values to manufacture**. The
+confirmed original-boot kernel38 repair/canaries do not establish kernel44
+reproduction, post-reboot acceptance or a functioning receipt producer.
+
+Default worker2 CLI, v1 peer pairing/protocol, one-copy salvage quarantine and
+issued clocks remain separate. Operation timing retains NULL deadlines;
+legacy bounded timing retains its original 12h/2h/24h contracts. Windows tests
+are source-contract simulations only. Linux ownership, generated native units,
+AppArmor canaries, native admission, physical disk/reservation and full recovery
+must pass genuine controller/worker gates before any future deployment.
