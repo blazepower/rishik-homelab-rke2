@@ -3851,6 +3851,59 @@ class Worker1Tests(unittest.TestCase):
             with self.subTest(reserved=reserved), self.assertRaisesRegex(RuntimeError, "29-percent"):
                 self.c.storage_node_bindings(self.policy, self.api)
 
+    def test_extra_infrastructure_budgets_preview_and_restore_without_legacy_expansion(self):
+        coordinator = self.c.Coordinator(self.plan, self.approval, self.policy, self.journal, self.api)
+        with self.api_reads():
+            for row in self.plan["temporary_pdbs"]:
+                if (row["namespace"], row["name"]) not in self.c.WORKER1_EXTRA_PDB_WORKLOADS:
+                    continue
+                original = copy.deepcopy(self.api.get("poddisruptionbudgets", row["namespace"], row["name"]))
+                with self.subTest(budget=self.c.key(row)):
+                    self.assertIn(self.c.key(row), self.plan["admission"])
+                    with self.assertRaisesRegex(RuntimeError, "No native budget"):
+                        c.mutation_patch(row, original, "budget", True)
+                    coordinator.mutate(row, "budget", True)
+                    paused = self.api.get("poddisruptionbudgets", row["namespace"], row["name"])
+                    self.assertNotIn("minAvailable", paused["spec"])
+                    self.assertEqual(paused["spec"]["maxUnavailable"], 1)
+                    coordinator.mutate(row, "budget", False, restoring=True)
+                    self.assertEqual(paused["spec"], original["spec"])
+
+    def test_extra_budget_migrations_require_peer_ready_exact_owner_and_original_spec(self):
+        coordinator = self.c.Coordinator(self.plan, self.approval, self.policy, self.journal, self.api)
+        pods = self.api.items("pods")
+        sets = {row["metadata"]["uid"]: row for row in self.api.items("replicasets")}
+        with self.api_reads(), self.assertRaisesRegex(RuntimeError, "migration to worker2"):
+            coordinator.budget_workloads_migrated(pods, sets)
+        targets = {row["workload"]["uid"] for row in self.plan["temporary_pdbs"]
+                   if (row["namespace"], row["name"]) in self.c.WORKER1_EXTRA_PDB_WORKLOADS}
+        migrated = [pod for pod in pods if self.c.m.evictable(pod)
+                    and self.c.pod_controller(pod, sets)["uid"] in targets]
+        for pod in migrated:
+            pod["spec"]["nodeName"] = self.c.PEER
+        with self.api_reads():
+            coordinator.budget_workloads_migrated(pods, sets)
+        pod = migrated[0]
+        original_owner = copy.deepcopy(pod["metadata"]["ownerReferences"])
+        pod["metadata"]["ownerReferences"][0]["uid"] = "foreign-replicaset"
+        with self.api_reads(), self.assertRaisesRegex(RuntimeError, "Unbound ReplicaSet"):
+            coordinator.budget_workloads_migrated(pods, sets)
+        pod["metadata"]["ownerReferences"] = original_owner
+        pod["metadata"]["deletionTimestamp"] = "2026-11-29T00:00:00Z"
+        with self.api_reads(), self.assertRaisesRegex(RuntimeError, "migration to worker2"):
+            coordinator.budget_workloads_migrated(pods, sets)
+
+    def test_drained_infrastructure_checks_new_budget_migrations_before_host_gate(self):
+        coordinator = self.c.Coordinator(self.plan, self.approval, self.policy, self.journal, self.api)
+        self.api.get("nodes", name=self.c.WORKER)["spec"]["unschedulable"] = True
+        with self.api_reads(), patch.object(coordinator, "controllers_stopped"), \
+                patch.object(coordinator, "producers_gated"), patch.object(coordinator, "hpas_paused"), \
+                patch.object(self.c, "cold_storage"), patch.object(self.c, "expected_pending", return_value=set()), \
+                patch.object(self.c, "native_gate") as native:
+            with self.assertRaisesRegex(RuntimeError, "migration to worker2"):
+                coordinator.infrastructure(drained=True)
+            native.assert_not_called()
+
     def test_retain_disk_reservation_and_snapshot_guards_are_continuous(self):
         with self.api_reads():
             self.c.cold_storage(self.plan, self.policy, self.api, detached=True)

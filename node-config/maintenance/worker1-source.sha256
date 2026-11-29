@@ -1,13 +1,13 @@
 # Canonical Git LF bytes. Six deployment members, then six test/support members.
 # Fixed-scope helpers below are test dependencies only; never issue them for worker1.
 42a2402052d1de0d836915ee68400063c98c4fc90fb69e95d86c4f9bdf5a772b  .github/scripts/node-maintenance.py
-fd8a38c39a2bde01c015c8642433747438e0ea7ef4235b911146622e04f97ac9  .github/scripts/node-maintenance-cold.py
+265f7d07cc0882630bcaee40535cdeba4f7332e21f275a904f7c3318665dc4c3  .github/scripts/node-maintenance-cold.py
 133e333cb2faee65a520c1805eb75135294002d9bd988c2d5175843f14b1c94d  .github/scripts/node-maintenance-host.py
 b4b72a9cc7a2a0dba83f7808c7d9b6c327c8fde9c87c88f88ef28142cbd44e58  .github/scripts/node-maintenance-peer.py
 96b2c833c555060ba377b33035bf29482a2cf99522c6dd4f7b53463341579c3c  node-config/maintenance/policy.json
 6f22214cf864d12c217bb252e51c35d2bc913ef4625c42e85d85127d989f2e99  apps/_shared/http-addon-owned/source.json
 8d1c286f5e7cc749bf0b7f219111f98326895b5aa4197c0daaeec198d966f188  .github/scripts/test-node-maintenance.py
-374a538460176e38325c39ba1f45df77862af03246f9e0f54f936fe044d0c53d  .github/scripts/test-node-maintenance-cold.py
+c10dd10d9ea785825dddd384c42f386f5543edb3114df686ef04c3de0e33ad1d  .github/scripts/test-node-maintenance-cold.py
 1815d1e0a264bb60f983294b19f2c53fb8a883215cb7694bcdf658c5cd1134d8  .github/scripts/node-maintenance-cancel-unstarted.py
 2b76144f848ef7260d65c1e0492b17cdcf56c9cf59f8d3967e1ac2ac7880c878  .github/scripts/test-node-maintenance-cancel-unstarted.py
 2bd42eac9434f1cbaf76e4a9d8e9f376c82c9ad9bf12796b1e04a8de2ca87019  .github/scripts/node-maintenance-peer-terminal-cleanup.py

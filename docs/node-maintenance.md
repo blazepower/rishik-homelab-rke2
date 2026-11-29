@@ -1301,6 +1301,18 @@ The new plan binds **current** metadata; old pre-preservation fingerprints are
 not asserted unchanged. Off-node encrypted backup verification is not a
 database restore test.
 
+The worker1 profile additionally binds the seven approved singleton budgets:
+cert-manager, cainjector and its webhook; Flux helm/source controllers;
+Traefik; and the MetalLB controller. Their exact Deployment names, UIDs,
+specifications and original `minAvailable: "50%"` are checked. The existing
+journaled budget mechanism temporarily uses `maxUnavailable: 1`, allowing
+ordinary eviction of the single replica, then restores the original budget.
+Before worker1 host work, each unchanged Deployment must have exactly one
+nonterminating Ready Pod on worker2 with its original owner binding.
+Traefik traffic can briefly interrupt during replacement. Legacy worker2
+maintenance retains its original three-budget scope; Longhorn/storage
+budgets and normal eviction protections are not expanded or bypassed.
+
 Worker1 host reads separately verify the canonical LF AppArmor **source** SHA
 `ab34529570b7c5b3002398fd1a53d3e99a49c42a06aa511d7d9dab1cfcc4a565`
 and the containerd **executable** SHA

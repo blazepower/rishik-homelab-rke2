@@ -80,6 +80,15 @@ TEMP_PDBS = {
     ("flux-system", "kustomize-controller-pdb"),
     ("flux-system", "notification-controller-pdb"), ("flux-system", "sealed-secrets-pdb"),
 }
+WORKER1_EXTRA_PDB_WORKLOADS = {
+    ("cert-manager", "cert-manager-cainjector-pdb"): "cert-manager-cainjector",
+    ("cert-manager", "cert-manager-pdb"): "cert-manager",
+    ("cert-manager", "cert-manager-webhook-pdb"): "cert-manager-webhook",
+    ("flux-system", "helm-controller-pdb"): "helm-controller",
+    ("flux-system", "source-controller-pdb"): "source-controller",
+    ("kube-system", "traefik-pdb"): "traefik",
+    ("metallb-system", "metallb-controller-pdb"): "metallb-controller",
+}
 CROSS_PRODUCER = ("kube-system", "media-mount-handler")
 MEDIA_SCHEDULES = {("media", name) for name in
                    ("hardcover-sync", "prowlarr-acquisition-policy", "radarr-codec-policy",
@@ -124,9 +133,11 @@ printf "%s\n" "NMCW1:$1:RuntimeDefault:UID70:SELF-SIGNAL:PROTECTED-READ-DENIED"
 
 
 def select_profile(name):
-    global WORKER, PEER, ACTION
+    global WORKER, PEER, ACTION, TEMP_PDBS
     profile = h.select_profile(name)
     WORKER, PEER, ACTION = profile["worker"], profile["peer"], profile["action"]
+    if name == "worker1":
+        TEMP_PDBS = TEMP_PDBS | WORKER1_EXTRA_PDB_WORKLOADS.keys()
 
 
 def profile_scope(plan, policy):
@@ -935,6 +946,10 @@ def build_plan(policy, api=None):
         owner = pod_controller(affected[0], set_map)
         require(owner["kind"] == "Deployment" and dmap[(pdb["metadata"]["namespace"], owner["name"])]["spec"].get("replicas") == 1,
                 "Temporary availability change is not a singleton Deployment")
+        if identity(pdb) in WORKER1_EXTRA_PDB_WORKLOADS:
+            require(h.PROFILE == "worker1"
+                    and owner["name"] == WORKER1_EXTRA_PDB_WORKLOADS[identity(pdb)],
+                    "Worker1 infrastructure budget selects an unapproved Deployment")
         row = binding(pdb, {"minAvailable_present": True, "minAvailable": "50%",
                             "maxUnavailable_present": False})
         row["workload"] = replica_binding(dmap[(pdb["metadata"]["namespace"], owner["name"])])
@@ -1749,6 +1764,30 @@ class Coordinator:
             paused = {**row, "spec_sha256": row["paused_spec_sha256"]}
             assert_binding(obj, paused)
 
+    def budget_workloads_migrated(self, pods, sets):
+        for row in self.plan["temporary_pdbs"]:
+            budget = (row["namespace"], row["name"])
+            if budget not in WORKER1_EXTRA_PDB_WORKLOADS:
+                continue
+            workload = row["workload"]
+            require(workload["kind"] == "Deployment" and workload["namespace"] == row["namespace"]
+                    and workload["name"] == WORKER1_EXTRA_PDB_WORKLOADS[budget],
+                    "Worker1 infrastructure budget workload binding changed")
+            obj = self.api.get("deployments", workload["namespace"], workload["name"])
+            assert_binding(obj, workload)
+            require(obj["spec"].get("replicas") == 1
+                    and obj["status"].get("observedGeneration", 0) >= obj["metadata"]["generation"]
+                    and obj["status"].get("replicas", 0) == obj["status"].get("readyReplicas", 0) == 1,
+                    key(workload) + ": budget workload not Ready")
+            selected = [pod for pod in pods if pod["metadata"]["namespace"] == workload["namespace"]
+                        and m.evictable(pod)
+                        and m.matches(obj["spec"].get("selector"), pod["metadata"].get("labels", {}))]
+            require(len(selected) == 1 and not selected[0]["metadata"].get("deletionTimestamp")
+                    and selected[0]["spec"].get("nodeName") == PEER and m.pod_ready(selected[0])
+                    and pod_controller(selected[0], sets) == {
+                        "kind": "Deployment", "name": workload["name"], "uid": workload["uid"]},
+                    key(workload) + ": budget workload migration to worker2 not accepted")
+
     def infrastructure(self, drained=False):
         self.api.kube("get", "--raw=/readyz")
         m.check_nodes(self.policy, self.api.items("nodes"), WORKER if drained else None)
@@ -1770,6 +1809,8 @@ class Coordinator:
                 and {p["spec"].get("nodeName") for p in managers} == {WORKER, PEER},
                 "Both native worker Longhorn DAEMONSET managers must be Ready")
         if drained:
+            if h.PROFILE == "worker1":
+                self.budget_workloads_migrated(pods, sets)
             native_gate(self.plan, self.policy, self.api, released=True)
             require(not [p for p in pods if p["spec"].get("nodeName") == WORKER and m.evictable(p)],
                     "Actual normal eviction is incomplete")
