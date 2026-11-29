@@ -112,6 +112,8 @@ IM_PATHS = {
     "log": {"path": "/var/lib/longhorn/logs", "type": "DirectoryOrCreate"},
 }
 BUNDLE_FILES = h.bundle_files()
+CANARY_PRIORITY_CLASS = "application-low"
+CANARY_PRIORITY = 100
 CANARY_POLICY = {
     "namespace": "kube-system",
     "image": "docker.io/library/postgres:18-alpine@sha256:123b17998ccaf47e53b502e8c6a1e79afd8f579c6f3eec83c563da026f957395",
@@ -617,8 +619,32 @@ def canary_source(policy, api):
             and re.fullmatch(r"(?:docker-pullable://)?docker.io/library/postgres@sha256:[a-f0-9]{64}",
                              statuses[0].get("imageID", "")), "Actual production PostgreSQL image pin/identity drift")
     return {"policy": CANARY_POLICY, "script_sha256": sha(CANARY_SCRIPT.encode()),
+            "priority_class": canary_priority_binding(api),
             "production_uid": control["metadata"]["uid"], "production_pod_uid": pods[0]["metadata"]["uid"],
             "image_id": statuses[0]["imageID"]}
+
+
+def canary_priority_binding(api):
+    priority = api.get("priorityclasses", name=CANARY_PRIORITY_CLASS)
+    require(priority["kind"] == "PriorityClass" and priority["apiVersion"] == "scheduling.k8s.io/v1"
+            and priority["metadata"]["name"] == CANARY_PRIORITY_CLASS and priority["metadata"].get("uid")
+            and not priority["metadata"].get("deletionTimestamp")
+            and type(priority.get("value")) is int and priority["value"] == CANARY_PRIORITY
+            and priority.get("preemptionPolicy") == "Never" and priority.get("globalDefault", False) is False,
+            "Exact existing nonpreempting low-priority canary class required")
+    return {"name": CANARY_PRIORITY_CLASS, "uid": priority["metadata"]["uid"],
+            "spec_sha256": sha(canonical({key: value for key, value in priority.items() if key != "metadata"}))}
+
+
+def canary_admission_preflight(plan, api, state=None):
+    require(canary_priority_binding(api) == plan["post_boot_canary"]["priority_class"],
+            "Canary PriorityClass identity/specification drift")
+    manifest = canary_manifest(plan, state or {"run_id": "0" * 32, "host_step_id": "0" * 32}, "0" * 32)
+    admitted = api.canary_write("create", manifest, CANARY_POLICY["namespace"], dry_run=True)
+    canary_pod_scope(admitted, manifest)
+    require(canary_priority_binding(api) == plan["post_boot_canary"]["priority_class"],
+            "Canary PriorityClass changed during server preview")
+    return {"admitted_spec_sha256": sha(canonical(admitted["spec"]))}
 
 
 def canary_manifest(plan, state, attempt_id):
@@ -633,7 +659,7 @@ def canary_manifest(plan, state, attempt_id):
         "spec": {"restartPolicy": "Never", "activeDeadlineSeconds": CANARY_POLICY["active_deadline_seconds"],
                  "terminationGracePeriodSeconds": 10, "automountServiceAccountToken": False,
                  "enableServiceLinks": False, "serviceAccountName": "default", "schedulerName": "default-scheduler",
-                 "preemptionPolicy": "Never", "dnsPolicy": "ClusterFirst",
+                 "priorityClassName": CANARY_PRIORITY_CLASS, "preemptionPolicy": "Never", "dnsPolicy": "ClusterFirst",
                  "hostNetwork": False, "hostPID": False, "hostIPC": False,
                  "nodeSelector": {"kubernetes.io/hostname": WORKER},
                  "tolerations": [{"key": "node.kubernetes.io/unschedulable", "operator": "Exists", "effect": "NoSchedule"},
@@ -663,7 +689,7 @@ def canary_pod_scope(pod, manifest, uid=None, deleting=False):
     spec = copy.deepcopy(pod["spec"])
     expected_spec = copy.deepcopy(manifest["spec"])
     require(spec.pop("nodeName", "") in ("", WORKER), "Native canary scheduled on a foreign node")
-    require(spec.pop("serviceAccount", "default") == "default" and spec.pop("priority", 0) == 0,
+    require(spec.pop("serviceAccount", "default") == "default" and spec.pop("priority", None) == CANARY_PRIORITY,
             "Native canary service account/priority mutation")
     # Kubernetes omits these explicitly false, non-pointer fields on JSON output.
     for value in (spec, expected_spec):
@@ -1009,6 +1035,8 @@ def build_plan(policy, api=None):
     plan["blockers"] = cold_scheduling(plan, policy, api)
     plan["migration"] = migration_snapshot(plan, policy, api)
     plan["admission"] = admission_preflight(plan, api)
+    if h.PROFILE == "worker1":
+        plan["canary_admission"] = canary_admission_preflight(plan, api)
     return plan
 
 
@@ -1045,6 +1073,11 @@ def check_plan(plan, approval, policy, api=None, age=True):
     require(set(plan.get("admission", {})) == {
         key(row) for name in ("controllers", "reconciliation", "schedules", "autoscalers", "temporary_pdbs")
         for row in plan[name]}, "Missing/incomplete admission preflight binding")
+    if h.PROFILE == "worker1":
+        require(canary_priority_binding(api) == plan["post_boot_canary"].get("priority_class")
+                and set(plan.get("canary_admission", {})) == {"admitted_spec_sha256"}
+                and re.fullmatch("[a-f0-9]{64}", plan["canary_admission"]["admitted_spec_sha256"]),
+                "Missing/drifted native canary priority/admission binding")
 
 
 def storage_snapshot(policy, api):
@@ -1414,11 +1447,12 @@ class Coordinator:
     def canary_preflight(self):
         state = self.journal.read()
         self.journal.transaction(lambda s: self.gate(s))
-        manifest = canary_manifest(self.plan, state, "0" * 32)
-        admitted = self.api.canary_write("create", manifest, CANARY_POLICY["namespace"], dry_run=True)
-        canary_pod_scope(admitted, manifest)
+        require(canary_admission_preflight(self.plan, self.api, state) == self.plan["canary_admission"],
+                "Native canary admission changed before first pause")
 
     def canary_host_scope(self, host, state):
+        require(canary_priority_binding(self.api) == self.plan["post_boot_canary"]["priority_class"],
+                "Canary PriorityClass changed after host work")
         require(state.get("host_started") and state.get("host_packages_complete")
                 and host.get("default_target") == "multi-user.target"
                 and state["host_receipt"]["contract_sha256"] == state["worker_contract_sha256"],

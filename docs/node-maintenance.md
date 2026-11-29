@@ -1339,6 +1339,16 @@ that profile's `raw_data`. Missing/duplicate profiles, inaccessible raw data,
 wrong mode or either swapped digest fail closed. No new root peer read is granted.
 No controller repair or runtime/profile fallback is authorized.
 
+The canary uses the existing Git-managed `application-low` PriorityClass
+(value 100, `preemptionPolicy: Never`, not the global default). Its UID and
+full specification are bound into the plan and rechecked before/after previews
+and after host work. Omitting the class would select `application-default`,
+whose preemption policy conflicts with the canary's explicit `Never` and is
+rejected by Kubernetes priority admission. No PriorityClass is created or
+changed. Full worker1 planning now server-previews the exact canary Pod as
+well as the resource pause/restoration patches, before a lock is acquired.
+The same admitted Pod specification is rechecked before first pause.
+
 ### Integrated post-boot producer and recovery contract
 
 Registration installs and enables (without `--now`) the exact root oneshot

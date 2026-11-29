@@ -331,6 +331,11 @@ class FakeAPI:
             return {"kind": "Status", "status": "Success"}
         pod = copy.deepcopy(value)
         pod["metadata"].update(uid="created-" + pod["metadata"]["name"], resourceVersion="1")
+        if self.cold.h.PROFILE == "worker1":
+            priority = self.get("priorityclasses", name=pod["spec"].get("priorityClassName", "application-default"))
+            if pod["spec"].get("preemptionPolicy") != priority["preemptionPolicy"]:
+                raise RuntimeError("Native priority admission rejected mismatched PreemptionPolicy")
+            pod["spec"]["priority"] = priority["value"]
         if dry_run:
             return pod
         pod["spec"]["nodeName"] = self.cold.WORKER
@@ -355,6 +360,15 @@ def fixture(hpa_behavior=None, handler_suspend=False, timing="bounded", source=N
     policy = c.m.profile_policy(policy, c.h.PROFILE)
     api = FakeAPI(policy)
     api.cold = c
+    if c.h.PROFILE == "worker1":
+        for name, value, preemption, global_default in (
+                ("application-low", 100, "Never", False),
+                ("application-default", 1000, "PreemptLowerPriority", True)):
+            api.add("priorityclasses", {
+                "apiVersion": "scheduling.k8s.io/v1", "kind": "PriorityClass",
+                "metadata": {"name": name, "uid": name + "-uid"},
+                "value": value, "preemptionPolicy": preemption, "globalDefault": global_default,
+            })
     sts = {"plex-plex-media-server", "alertmanager-kube-prometheus-stack-alertmanager", "loki",
            "prometheus-kube-prometheus-stack-prometheus", "paperless-paperless-ngx-postgresql",
            "paperless-paperless-ngx-redis", "sure-finance-maybe-finance-postgresql"}
@@ -4146,7 +4160,7 @@ class Worker1Tests(unittest.TestCase):
                              self.c.sha(self.c.canonical(result)))
             self.assertEqual(coordinator.ensure_postboot_canary(host), result)
         self.assertEqual(result["schema"], "worker1-postboot-apparmor-v2")
-        operations = [e for e in self.api.events if e[0] == "canary"]
+        operations = [e for e in self.api.events if e[0] == "canary" and not e[-1]]
         self.assertEqual([e[1] for e in operations], ["create", "delete"])
         self.assertEqual(operations[-1][2]["preconditions"]["uid"], result["pod_uid"])
         self.assertEqual(operations[-1][2]["gracePeriodSeconds"], 10)
@@ -4178,6 +4192,7 @@ class Worker1Tests(unittest.TestCase):
         manifest = self.c.canary_manifest(self.plan, self.journal.read(), "8" * 32)
         pod = copy.deepcopy(manifest)
         pod["metadata"]["uid"] = "native-uid"
+        pod["spec"]["priority"] = 100
         for field in ("hostNetwork", "hostPID", "hostIPC"):
             del pod["spec"][field]
         for field in ("stdin", "stdinOnce", "tty"):
@@ -4192,6 +4207,31 @@ class Worker1Tests(unittest.TestCase):
         changed["spec"]["containers"][0]["env"] = [{"name": "injected", "value": "nonsecret-fixture"}]
         with self.assertRaises(RuntimeError):
             self.c.canary_pod_scope(changed, manifest, "native-uid")
+
+    def test_native_priority_default_rejection_is_preflighted_without_writes(self):
+        manifest = self.c.canary_manifest(self.plan, self.journal.read(), "0" * 32)
+        del manifest["spec"]["priorityClassName"]
+        with self.assertRaisesRegex(RuntimeError, "priority admission"):
+            self.api.canary_write("create", manifest, "kube-system", dry_run=True)
+        self.assertEqual(self.c.canary_admission_preflight(self.plan, self.api), self.plan["canary_admission"])
+        self.assertFalse(any(event[0] == "canary" and not event[-1] for event in self.api.events))
+
+    def test_canary_priority_class_drift_and_missing_admission_binding_fail_closed(self):
+        priority = self.api.get("priorityclasses", name="application-low")
+        original = copy.deepcopy(priority)
+        for field, value in (("value", 0), ("preemptionPolicy", "PreemptLowerPriority"), ("globalDefault", True)):
+            priority.update(copy.deepcopy(original))
+            priority[field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(RuntimeError, "priority"):
+                self.c.check_plan(self.plan, self.approval, self.policy, self.api)
+        priority.update(copy.deepcopy(original))
+        priority["metadata"]["uid"] = "replacement"
+        with self.assertRaisesRegex(RuntimeError, "PriorityClass"):
+            self.c.canary_admission_preflight(self.plan, self.api)
+        priority.update(copy.deepcopy(original))
+        del self.plan["canary_admission"]
+        with self.assertRaisesRegex(RuntimeError, "priority/admission"):
+            self.c.check_plan(self.plan, self.c.sha(self.c.canonical(self.plan)), self.policy, self.api)
 
     def test_native_root_proof_rejects_original_boot_runtime_scope_clock_and_unit_drift(self):
         coordinator = self.postboot_coordinator()
@@ -4212,7 +4252,7 @@ class Worker1Tests(unittest.TestCase):
         self.api.boot_status["boot_unit"]["ActiveState"] = "failed"
         with self.api_reads(), self.assertRaises(RuntimeError):
             coordinator.ensure_postboot_canary(host)
-        self.assertFalse(any(e[0] == "canary" for e in self.api.events))
+        self.assertFalse(any(e[0] == "canary" and not e[-1] for e in self.api.events))
 
     def test_failed_signal_denial_image_or_timestamp_never_become_success_after_cleanup(self):
         for mutation in ("signal", "denial", "image", "timestamp", "exit", "restart", "node", "storage"):
@@ -4266,7 +4306,7 @@ class Worker1Tests(unittest.TestCase):
         with self.api_reads(), self.assertRaisesRegex(RuntimeError, "do not adopt"):
             coordinator.ensure_postboot_canary(host)
         self.assertIsNone(self.journal.read()["apparmor_canary"]["pod_uid"])
-        self.assertEqual([e[1] for e in self.api.events if e[0] == "canary"], ["create"])
+        self.assertEqual([e[1] for e in self.api.events if e[0] == "canary" and not e[-1]], ["create"])
 
     def test_interrupted_owned_cleanup_resumes_without_recreating_or_resetting_outcome(self):
         coordinator = self.postboot_coordinator()
@@ -4284,7 +4324,7 @@ class Worker1Tests(unittest.TestCase):
             result = coordinator.ensure_postboot_canary(host)
         self.assertEqual(result, attempt["result"])
         self.assertEqual(self.journal.read()["apparmor_canary"]["started_epoch"], attempt["started_epoch"])
-        self.assertEqual([e[1] for e in self.api.events if e[0] == "canary"], ["create", "delete"])
+        self.assertEqual([e[1] for e in self.api.events if e[0] == "canary" and not e[-1]], ["create", "delete"])
 
     def test_replacement_uid_and_same_name_replay_are_never_cleaned_or_accepted(self):
         coordinator = self.postboot_coordinator()
@@ -4295,7 +4335,7 @@ class Worker1Tests(unittest.TestCase):
         with self.api_reads(), patch.object(self.api, "canary_log", side_effect=replacement), \
                 self.assertRaisesRegex(RuntimeError, "Replacement Pod"):
             coordinator.ensure_postboot_canary(host)
-        self.assertEqual([e[1] for e in self.api.events if e[0] == "canary"], ["create"])
+        self.assertEqual([e[1] for e in self.api.events if e[0] == "canary" and not e[-1]], ["create"])
 
     def test_recovery_failed_canary_blocks_before_uncordon_or_backend_warmup(self):
         coordinator = self.postboot_coordinator()
