@@ -1083,7 +1083,7 @@ def storage_node_bindings(policy, api):
         if node == "rishik-worker2":
             maximum, reserved = status.get("storageMaximum"), spec.get("storageReserved")
             require(type(maximum) is int and maximum > 0 and type(reserved) is int
-                    and reserved * 100 >= maximum * 29,
+                    and reserved >= maximum * 29 // 100,
                     "Worker2's reviewed 29-percent scheduling reservation must remain")
         rows.append({"node": node, "uid": obj["metadata"]["uid"],
                      "spec_sha256": sha(canonical(obj["spec"])), "disk_uuid": status["diskUUID"]})

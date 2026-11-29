@@ -3841,6 +3841,16 @@ class Worker1Tests(unittest.TestCase):
             self.c.m.items("pods")
         self.assertEqual(kube.call_args.args, ("get", "pods", "-A", "-o", "json"))
 
+    def test_reservation_accepts_approved_integer_bytes_but_not_one_byte_less(self):
+        node = self.api.get("nodes.longhorn.io", "storage", "rishik-worker2")
+        node["status"]["diskStatus"]["default"]["storageMaximum"] = 243885932544
+        node["spec"]["disks"]["default"]["storageReserved"] = 70726920437
+        self.c.storage_node_bindings(self.policy, self.api)
+        for reserved in (70726920436, 0, -1, True):
+            node["spec"]["disks"]["default"]["storageReserved"] = reserved
+            with self.subTest(reserved=reserved), self.assertRaisesRegex(RuntimeError, "29-percent"):
+                self.c.storage_node_bindings(self.policy, self.api)
+
     def test_retain_disk_reservation_and_snapshot_guards_are_continuous(self):
         with self.api_reads():
             self.c.cold_storage(self.plan, self.policy, self.api, detached=True)

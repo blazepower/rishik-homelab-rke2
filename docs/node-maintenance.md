@@ -1292,7 +1292,9 @@ no tickets and no Pod consumers. The consumer guard really lists `pods -A`
 and all PVCs/PVs, including other namespaces, alias claims and retained
 terminated Pods. Deleting/removing Snapshot CRs block the future profile.
 Current physical disk specifications are hash-bound and worker2's reserved
-storage must remain at least 29% of that disk's reported maximum. Nothing
+storage must remain at least the integer-byte floor of 29% of that disk's
+reported maximum (`maximum * 29 // 100`), matching the approved reservation.
+Even a one-byte reduction below that floor is rejected. Nothing
 reduces desired replicas, relaxes last-copy/PDB rules, removes reservations,
 attaches historical volumes or reads Sure's separate encryption key.
 The new plan binds **current** metadata; old pre-preservation fingerprints are
