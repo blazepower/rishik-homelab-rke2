@@ -115,6 +115,24 @@ Worker1-only eviction blockers do not become worker2 blockers, but this flag
 does not waive any worker2 capacity, PDB, placement or native-storage gate.
 The scope remains held source, not a drain/reboot approval.
 
+`plan --action os --controller-only` is a held controller-only selector. It
+preserves full-fleet bindings and health checks while evaluating eviction
+and capacity only for the controller. Neither worker is upgraded again.
+Ordinary `apply` deliberately rejects this scope: it requires a separately
+accepted controller lifecycle with encrypted, source-compared, off-node
+verified fresh etcd recovery and native postboot confinement acceptance.
+
+`controller-encrypted-recovery.py` prepares the scoped native etcdutl 3.6.14
+tool and, only with private terminal input, streams a snapshot through
+AES256 GPG encryption and decryption comparison before copying ciphertext
+to the protected off-node mount. It never drains, changes the headless target,
+reboots, exports a server token, or performs a restore exercise. Passphrases
+remain outside the cluster and are never supplied in chat or command arguments.
+Ciphertext publication binds the private directory and both file inodes;
+even an identical replacement is rejected rather than adopted. Existing
+encrypted server-token backup presence alone does not confirm recoverability.
+This helper and the held selector are not a complete controller execution path.
+
 For cold-stop preparation, `cold-inventory --output <new-file>` captures a
 read-only restoration inventory and refuses to overwrite an existing receipt.
 It discovers bound Longhorn claims (including idle application namespaces) and
@@ -1525,3 +1543,219 @@ legacy bounded timing retains its original 12h/2h/24h contracts. Windows tests
 are source-contract simulations only. Linux ownership, generated native units,
 AppArmor canaries, native admission, physical disk/reservation and full recovery
 must pass genuine controller/worker gates before any future deployment.
+
+## Dedicated guarded controller lifecycle (held source only)
+
+`controller-maintenance.py` is the separate controller-only OS/headless/reboot
+executor for scope `87b8f32c4034445ca93c8bf3b97069cc`. It does not remove the
+ordinary runner's controller-selector rejection. Its only target is
+`rishik-controller`: Ubuntu 26.04, installed kernel `7.0.0-44-generic`,
+headless `multi-user.target`, and the first actual new physical boot after
+`565fa086-99fe-45f7-9236-fc96a644625d`. Both worker boots, UIDs, kernel44,
+schedulability and RKE2 `v1.35.10+rke2r1` remain fixed. Controller cordon,
+Kured suspension, strict native PDB/storage policy, historical two-copy
+preservation and quarantine bindings are mandatory throughout. Dedicated
+health selects the existing worker1 **read-only preserved-two-copy observer**:
+both exact historical copies, cleared `salvageRequested=false`, detached
+engines and absent consumers must remain valid. Missing/replaced/extra copies
+fail closed. The ordinary legacy one-copy/salvage observer remains unchanged.
+
+**This is source implementation, not deployment or maintenance acceptance.**
+Windows tests simulate the contract/API/state transitions; they do not prove
+Linux ownership/systemd, server admission, a real snapshot/GPG/CIFS exchange,
+kernel44 runtime confinement, or postboot storage/application health. The
+parent operator must separately establish complete current native source
+acceptance before installing or invoking these sources. No new native
+snapshot, package operation, drain, service/profile/permission change, reboot,
+commit, push, or PR is performed by source validation.
+
+### Installed source and immutable contract
+
+`controller-maintenance-bootstrap.py` packages only the fixed 18 Python/JSON
+source members, canonical UTF-8 LF, with an embedded source manifest. It does
+not archive the repository, app data, credentials, Secrets, SealedSecrets,
+kubeconfigs or issued journals. Its source-only `manifest`, `package` and
+`launcher` operations do not execute the payload. `launcher` returns the
+descriptor/digest-bound isolated-Python argv for a separately protected stage;
+it does not run it. Native `install` is exclusive and inert: it installs
+`controller.py`, `recovery.py`, immutable host133 `host.py`, and `bundle`
+under private root0700:
+
+```text
+/var/lib/node-maintenance-controller/87b8f32c4034445ca93c8bf3b97069cc
+```
+
+All source/contract files are root0444. The installer records exact source
+and directory inodes and creates only the exclusive root0755 public recovery
+metadata directory; it never creates, enables or starts a reboot unit.
+Interrupted or already-existing installation roots are not overwritten,
+adopted, normalized or retried. See the bootstrap `--help` and module
+docstring for its complete staging CLI; source packaging is not native
+installation acceptance.
+
+The immutable `contract.json` has exactly these required keys (only
+`token_metadata` may additionally appear):
+
+- `schema: "controller-maintenance-v1"`, `scope_id`, `node`, `old_boot_id`,
+  `expected_kernel`, and `cluster_uid`.
+- `node_bindings`: all three names mapped to `{uid, boot_id, source_version}`;
+  optional `kernel` must match the original binding.
+- `source_hashes`: exactly 21 installed relative names: the three aliases
+  plus `bundle/<member>` for all 18 fixed members. Aliases must match their
+  bundled source, and `host.py` stays at immutable host133.
+- `plan`: the **complete** ordinary read-only
+  `build_plan(..., action="os", controller_only=True)` result, including
+  full fleet bindings, source/package/client/cluster/quarantine checks and
+  no unresolved blockers. The existing globally emitted
+  `reviewed_plex_downtime` row is preserved **only as observational worker1
+  Plex readiness evidence**: exact Pod/controller UIDs, generation/revision,
+  pinned template/admitted-spec hashes, node and HTTPS URL. Every health gate
+  freshly revalidates and compares the complete row, including the original
+  Pod UID. It grants no worker1 drain, Pending-Pod exception or probe skip;
+  it is never passed to the ordinary downtime-waiver path. This is not a
+  selector-only plan and is never passed to ordinary `apply`.
+- `plan_sha256`: SHA256 of compact, sorted-key canonical JSON of `plan`.
+  The lifecycle `--contract-sha256` similarly hashes canonical JSON of the
+  complete contract, **not** its newline-terminated file bytes.
+- `authorization: {decision: "authorize_controller_only_path", scope_id: <scope>}`.
+- `native_acceptance: {source_hashes_sha256, accepted: true,
+  platform: "linux-root", zero_skips: true, receipt_sha256}`.
+  `source_hashes_sha256` hashes canonical JSON of `source_hashes`. The
+  operator supplies the real separate acceptance receipt binding; neither
+  installer nor mocked tests manufacture it.
+- `historical_frozen_sha: {original_state_sha256, restoration_state_sha256}`
+  for the original failed worker1 journal and genuine separate restoration
+  journal. Neither is ever written by this lifecycle.
+- `token_confirmation: {method: "operator-private-decrypt-exact-source-match",
+  confirmed: true, source_stat: {dev, ino, size, mtime_ns, ctime_ns, uid, mode},
+  confirmed_epoch}`. Metadata must equal a fresh protected token **stat**;
+  optional top-level `token_metadata` must be identical. No token content
+  read, digest, passphrase argument or credential export is supported.
+  A token metadata change, including during RKE2 startup, fails closed and
+  requires operator review; it is not silently accepted as another match.
+
+Readiness clock rollback is rejected, but the operation deadline remains
+NULL. Observation bounds are not a human approval/outage expiry.
+
+Before scope installation, construct the complete read-only plan from the
+verified staged ordinary module using the **same storage observer** as the
+dedicated health gates:
+
+```python
+storage_observer_policy = m.profile_policy(raw_policy, "worker1")
+plan = m.build_plan(
+    storage_observer_policy, "os", None, fresh_inventory, controller_only=True
+)
+```
+
+`fresh_inventory` must contain genuine current all-three-node host evidence;
+old observations are not future proof. Supplying it directly does not call
+`audit_nodes` or `remote`; the ordinary `plan`/`audit` CLI does SSH-audit every
+node and must not be substituted when those credentials are unavailable.
+The profile tag selects the existing strict storage observer, not a worker
+target or maintenance grant: `worker_only` stays unset and `controller_only`
+remains true. Raw policy/source bytes, ordinary defaults, worker lifecycles,
+historical journals and storage settings are unchanged. Dedicated health
+does not pass pending downtime reviews or probe-skip arguments. Validate the
+resulting complete contract against the original raw policy.
+
+### Lifecycle CLI and irreversible boundaries
+
+After **separate genuine current native acceptance and installation**, the
+dedicated CLI shape is:
+
+```text
+python3 -I -B <ROOT>/controller.py <operation> --directory <ROOT> --contract-sha256 <canonical-contract-sha256>
+operations: register | verify-prepare | backup | execute | postboot | cleanup | verify-retired
+```
+
+This documents the future interface, not an instruction to execute it now.
+The required ordering is:
+
+1. `register`: fresh full health/host/source/GRUB checks, exclusive publication
+   of an **inert disabled** source/inode-bound postboot oneshot, and server
+   admission/exclusive creation of the UID-owned maintenance ConfigMap.
+   No host package/headless operation or reboot occurs here.
+2. `recovery.py prepare` (the separate recovery helper's unchanged public CLI),
+   then lifecycle `verify-prepare`: verify this operation's genuine native
+   tool/ready receipt and exact private operator token-stat provenance.
+3. Lifecycle `backup`: record durable snapshot intent and call **only**
+   the installed scoped recovery helper's `backup` from the existing private
+   controller TTY. Native source validation, AES256 encryption, streaming
+   decryption/source comparison and exclusive off-node ciphertext verification
+   must all succeed. Snapshot/local/off-node inode/stat bindings and digests
+   are freshly rechecked before subsequent host work. Identical-byte
+   replacement is not adoption. No raw off-node snapshot/token export or
+   automatic restore is permitted.
+4. `execute`: fresh ownership-proven drain gate. If every active controller
+   Pod is a genuine Node-owned mirror or DaemonSet child, drain is **no-op**:
+   preserve completed forensic Helm/debug Pods and issue no deletion just
+   to obtain a drain receipt. Otherwise perform individual ordinary
+   server-dry-run/admitted UID/resourceVersion-precondition evictions only
+   after genuine owner, schedulable worker capacity, PVC locality and PDB
+   checks. No emptyDir/host-local data-loss authority, forced eviction or
+   storage/PDB relaxation exists. Capture bounded log digests, event reasons,
+   termination and mount metadata before each eviction; wait for native
+   Ready recovery rather than forcing progress.
+5. The same `execute` owns its separate durable APT/headless/reboot intents:
+   strict `apt-get update --error-on=any`, exact refreshed approved candidates,
+   no removals, `NEEDRESTART_MODE=l`, dpkg/hold/headroom checks, and only the
+   fixed desktop/printing/Bluetooth/mDNS/modem headless unit list. It never
+   calls host133's generic OS dispatcher or raw backup runner. Revalidate
+   default GRUB entry0/kernel44 image and initrd (exact root0600, matching
+   bootstrap/native metadata; never chmod host files) after package work and
+   immediately before reboot. Enable only the owned postboot guard, persist
+   `reboot-intent`, then request the sole controller reboot once. An accepted
+   request is **not** a newboot or completed maintenance receipt.
+6. `postboot`: bounded native API startup observation, actual new kernel44
+   boot/UID/runtime/Ready/headless proof, then exact server admission and
+   exclusive canary creation. The pinned postgres canary uses controller
+   selector/cordon toleration, nonpreempting PriorityClass, read-only root,
+   seccomp and AppArmor RuntimeDefault, no env/tokens/volumes/host namespaces,
+   and root-to-gosu70 with only SETUID/SETGID. Explicit enforced UID70 profile,
+   own-shell signal and protected-read-denied markers are required.
+   Manifest `$$$$` preserves shell `$$` through kubelet expansion.
+7. Capture the canary's own logs/events/termination/imageID **before**
+   ordinary UID/fresh-resourceVersion deletion and prove absence.
+   `cleanup` may finish only a known owned terminal Pod; uncertain creation
+   or a foreign/replaced UID is never adopted. Preserve failed evidence and
+   protection, rather than rewriting an incomplete attempt as success.
+8. Fresh repeated full health/native storage and historical 37-controller,
+   10-PDB, HA/autoscaling/schedules/reconciliation/HTTPS observations must
+   pass. The accepted historical restoration observer is source-pinned at
+   `54f35f7c8b1dc04d08d1e5d35f758e20fcf539d75f19fdea3d60e95a6aa2f3e2`.
+   Only its read-only observers are reused, not its old CLI, host audit,
+   grants or oldboot acceptance. Fresh dedicated worker native UIDs/specs,
+   images/restarts and PDB bindings remain exact on **both** workers:
+   no controller manager/engine/replica restart exception is introduced.
+9. Disable the owned guard and UID/fresh-RV retire the owned cluster lock;
+   recheck health and canary absence before `completed=true`. The original
+   failed journal stays `completed=false/host_complete=false` forever.
+   Final `verify-retired` separately proves own unit inactivity/no queued
+   jobs/PIDs/cgroup children, removes only its exact source/inode-bound unit,
+   and audits absence. The private inode-bound filesystem mutex is retained
+   for serialization/forensics, not as a live cluster maintenance grant.
+
+State writes require real flock serialization, source/contract identity,
+monotonic clock floor, inode-bound CAS and directory fsync. Foreign journals,
+replaced mutexes, uncertain pending CAS/publications and issued host/create/
+reboot failures are retained, not repaired, replayed or adopted. Read-only
+postboot checks and exact owned terminal cleanup can resume without
+manufacturing a new attempt. There is no automatic etcd restore, worker
+upgrade, RKE2 minor upgrade, controller uncordon, Kured resumption, Plex/NFS
+repair, confinement change or unrelated permission change.
+
+The independent Plex repair is not global indexed-media acceptance: the
+separate mode000/ambiguous indexed parts remain outside this controller scope.
+
+Local Windows validation of the dedicated lifecycle is **49 cases,
+41 passed, 8 skipped**: one actual POSIX shell-signal case and seven actual
+isolated Linux-root ownership/inode/flock/fsync cases. No permission mocks
+substitute for those skips. The unchanged ordinary aggregate remains
+**301 cases, 285 passed, 16 native skips**, including the ordinary
+controller-apply fence. Run the focused lifecycle, bootstrap, encrypted
+recovery and existing aggregate on the genuinely isolated accepted Linux-root
+source surface with project-local scratch before producing a native acceptance
+receipt. Copy-protocol source tests are not live GPG/snapshot or restore
+acceptance. The parent controller-only integration/native-acceptance task
+therefore remains held even when this local source implementation passes.

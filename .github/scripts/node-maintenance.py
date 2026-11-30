@@ -859,7 +859,10 @@ def cold_inventory(policy):
     }
 
 
-def build_plan(policy, action, minor, inventory, worker2_only=False, worker_only=None):
+def build_plan(policy, action, minor, inventory, worker2_only=False, worker_only=None, controller_only=False):
+    require(isinstance(controller_only, bool) and
+            (not controller_only or (action == "os" and not worker2_only and worker_only is None)),
+            "Controller-only selection is isolated OS planning, not worker maintenance or RKE2 upgrades")
     require(isinstance(worker2_only, bool) and (not worker2_only or action == "os"),
             "Worker2-only scope is supported only for OS maintenance, not RKE2 upgrades")
     require(worker_only is None or (not worker2_only and action == "os"
@@ -908,6 +911,9 @@ def build_plan(policy, action, minor, inventory, worker2_only=False, worker_only
         selected = worker_only or "rishik-worker2"
         order = [n for n in order if n["name"] == selected and n["role"] == "agent"]
         require(len(order) == 1, "Expected exactly one selected worker agent")
+    if controller_only:
+        order = [n for n in order if n["name"] == "rishik-controller" and n["role"] == "server"]
+        require(len(order) == 1, "Expected exactly the sole selected controller")
     for node in order:
         name, host = node["name"], inventory[node["name"]]
         require(host["name"] == name and host["os"] == "ubuntu"
@@ -947,12 +953,14 @@ def build_plan(policy, action, minor, inventory, worker2_only=False, worker_only
         "policy_sha256": sha(POLICY.read_bytes()), "runner_sha256": sha(Path(__file__).read_bytes()),
         "host_sha256": sha(HOST.read_bytes()), "action": action, "release": release,
         "worker2_only": worker2_only,
+        **({"controller_only": True} if controller_only else {}),
         **({"worker_only": worker_only} if worker_only else {}),
         "outage_budget": outage_budget(policy),
         "nodes": order, "bindings": bindings, "kubectl": client, "quarantine": protected, "blockers": sorted(set(blockers)),
         "reviewed_csi_sockets": sockets,
         "reviewed_plex_downtime": pending_reviews,
-        "impact": ("Worker2-only scope; worker1/controller are not maintenance targets. " if worker2_only else "")
+        "impact": ("Controller-only held scope; neither worker is a maintenance target. " if controller_only else "")
+                  + ("Worker2-only scope; worker1/controller are not maintenance targets. " if worker2_only else "")
                   + "Serial drains delete reviewed emptyDir data. OS: host reboot and disable desktop, printing, "
                   "Bluetooth, mDNS advertisement and modem services; preserve networking/storage/GPU drivers. "
                   "RKE2: service restarts. Controller step interrupts the sole API/etcd server. "
@@ -971,6 +979,8 @@ def check_plan(plan, approval, cluster_uid, now=None):
     require(canonical(plan.get("outage_budget")) == canonical(outage_budget(policy)),
             "Unapproved maintenance timing policy")
     require(isinstance(plan.get("worker2_only", False), bool), "Invalid maintenance scope")
+    require("controller_only" not in plan,
+            "Controller-only planning must use the complete encrypted-recovery/postboot lifecycle, never the ordinary runner")
     require("worker_only" not in plan and "cold_profile" not in plan and "schema" not in plan,
             "Future worker1 scope must use the complete cold lifecycle, never the ordinary runner")
     if plan.get("worker2_only"):
@@ -1196,6 +1206,8 @@ def main():
     plan_parser.add_argument("--minor", help="Pinned target minor, e.g. 1.36; no minor skipping")
     plan_parser.add_argument("--worker2-only", action="store_true",
                              help="OS maintenance of worker2 only; retain full-cluster safety checks")
+    plan_parser.add_argument("--controller-only", action="store_true",
+                             help="Held controller-only OS plan; ordinary apply is prohibited")
     plan_parser.add_argument("--output", type=Path, required=True)
     cold_parser = commands.add_parser("cold-inventory",
                                      help="Read-only restoration bindings; cannot be applied as a maintenance plan")
@@ -1256,7 +1268,7 @@ def main():
             print(json.dumps(inventory, indent=2))
         else:
             plan = build_plan(policy, args.action, args.minor, inventory,
-                              worker2_only=args.worker2_only)
+                              worker2_only=args.worker2_only, controller_only=args.controller_only)
             args.output.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
             print(json.dumps({"plan_sha256": sha(canonical(plan)), "blockers": plan["blockers"],
                               "impact": plan["impact"]}, indent=2))

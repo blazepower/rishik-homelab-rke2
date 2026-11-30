@@ -842,6 +842,21 @@ class MaintenanceTests(unittest.TestCase):
                 patch.object(m, "kube", side_effect=lambda *args: json.dumps(versions)):
             os_plan = m.build_plan(policy, "os", None, inventory)
             worker2_plan = m.build_plan(policy, "os", None, inventory, worker2_only=True)
+            controller_plan = m.build_plan(policy, "os", None, inventory, controller_only=True)
+            for selected_action, selected_worker2 in (("rke2", False), ("os", True)):
+                with self.assertRaises(RuntimeError):
+                    m.build_plan(policy, selected_action, None, inventory,
+                                 worker2_only=selected_worker2, controller_only=True)
+            controller_pod, controller_pdb = copy.deepcopy(pod), copy.deepcopy(pdb)
+            controller_pod["metadata"].update(name="controller-app", labels={"app": "controller"})
+            controller_pod["spec"]["nodeName"] = "rishik-controller"
+            controller_pdb["metadata"]["name"] = "controller-app-pdb"
+            controller_pdb["spec"]["selector"] = {"matchLabels": {"app": "controller"}}
+            resources["pods"].append(controller_pod)
+            resources["poddisruptionbudgets"].append(controller_pdb)
+            controller_blocked = m.build_plan(policy, "os", None, inventory, controller_only=True)
+            resources["pods"].remove(controller_pod)
+            resources["poddisruptionbudgets"].remove(controller_pdb)
             with self.assertRaises(RuntimeError):
                 m.build_plan(policy, "rke2", "1.36", inventory, worker2_only=True)
             rke_plan = m.build_plan(policy, "rke2", "1.36", inventory)
@@ -858,12 +873,32 @@ class MaintenanceTests(unittest.TestCase):
         self.assertEqual(os_plan["kubectl"]["client"], "v1.35.10")
         self.assertTrue(any("one-minor skew" in b for b in unsupported["blockers"]))
         self.assertTrue(worker2_plan["worker2_only"])
+        self.assertTrue(controller_plan["controller_only"])
+        self.assertEqual(controller_plan["nodes"], [policy["nodes"][0]])
+        self.assertEqual(controller_plan["bindings"], os_plan["bindings"])
+        self.assertEqual(controller_plan["blockers"], [])
+        self.assertTrue(any("controller-app-pdb blocks drain" in b for b in controller_blocked["blockers"]))
         self.assertEqual(worker2_plan["nodes"], [policy["nodes"][1]])
         self.assertEqual(worker2_plan["bindings"], os_plan["bindings"])
         self.assertEqual(worker2_plan["reviewed_plex_downtime"], plex_review)
         self.assertEqual(worker2_plan["blockers"],
                          ["rishik-worker2: PDB media/worker2-app-pdb blocks drain",
                           "rishik-worker2: other worker lacks requested resource/pod capacity"])
+
+    def test_controller_only_plan_cannot_enter_plaintext_ordinary_runner(self):
+        policy = json.loads(m.POLICY.read_text())
+        plan = {"created_epoch": int(m.time.time()), "cluster_uid": "cluster", "action": "os",
+                "outage_budget": m.outage_budget(policy), "controller_only": True,
+                "worker2_only": False, "blockers": [],
+                "policy_sha256": m.sha(m.POLICY.read_bytes()),
+                "runner_sha256": m.sha(Path(m.__file__).read_bytes()),
+                "host_sha256": m.sha(m.HOST.read_bytes())}
+        with patch.object(m, "get", return_value={"metadata": {"uid": "cluster"}}), \
+                patch.object(m, "remote") as remote, patch.object(m, "kube") as kube:
+            with self.assertRaisesRegex(RuntimeError, "complete encrypted-recovery"):
+                m.apply(plan, m.sha(m.canonical(plan)), policy, "/recovery", True, False)
+        remote.assert_not_called()
+        kube.assert_not_called()
 
     def test_successful_os_run_is_serial_and_keeps_controller_cordoned(self):
         self._assert_successful_os_run(worker2_only=False)
