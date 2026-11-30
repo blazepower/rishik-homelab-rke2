@@ -8,9 +8,9 @@ the NAS into Calibre-Web Automated's native importer. Browser uploads remain
 available for independent canonical EPUBs. Use
 `http://192.168.1.153:8083/opds` with the download-only `ereaders` account on both
 devices. The same EPUB bytes are used for hosted CrossPoint reading-position
-sync. The Kindle Sender is retired; its history PVC and NAS source books are
-retained. The sender deployment and email instructions below are historical,
-not the active reader workflow.
+sync. Kindle Sender is permanently retired and has no GitOps application or
+build workflow. See the [retirement record](#kindle-sender-retirement) for
+retained-data boundaries.
 
 ## Overview
 
@@ -46,17 +46,15 @@ All components are deployed in the `media` namespace on `rishik-worker1` node.
           │                │ PostgreSQL │
           │                │   (5432)   │
           │                └────────────┘
-          │                                   ┌──────────────┐
-          │     ┌────────────┐                │   Kindle     │
-          └────▶│  Calibre-  │                │   Sender     │
-                │   Web      │                │              │
-                │  (8083)    │                │ (background) │
-                └─────┬──────┘                └──────┬───────┘
-                      │                              │
-              ┌───────▼──────────────────────────────▼─┐
-              │           /media/books                 │
-              │                                        │
-              │         calibre-library/               │
+          │     ┌────────────┐                ┌──────────────┐
+          └────▶│  Calibre-  │◀───────────────│ OPDS clients │
+                │   Web      │                │ CrossPoint / │
+                │  (8083)    │                │   KOReader   │
+                └─────┬──────┘                └──────────────┘
+                      │
+              ┌───────▼────────────────────────────────┐
+              │       /calibre-library (Longhorn)      │
+              │       NAS acquisitions staged in       │
               └────────────────────────────────────────┘
 ```
 
@@ -131,26 +129,7 @@ See [automatic acquisition bridge](../apps/calibre-web/README.md#automatic-acqui
 for failure handling, volume retention, and migration precautions. Keep hosted
 CrossPoint Sync for Xteink/KOReader reading progress.
 
-### 4. Kindle Sender (retired; historical configuration)
-
-**Purpose**: Automatic Kindle delivery
-
-- **Type**: Custom Go microservice
-- **Access**: None (background service)
-- **Storage**: 100Mi SQLite PVC + hostPath media (READ-ONLY)
-- **Resources**: 25m-100m CPU, 32Mi-64Mi memory
-
-**Features**:
-- Real-time file monitoring (fsnotify)
-- Periodic scanning (5 minutes)
-- Duplicate prevention via SQLite
-- Automatic SMTP email delivery
-- Support: .epub, .mobi, .azw3, .pdf
-- Max size: 50MB
-
-**Source Code**: Available in `apps/kindle-sender/src/`
-
-### 5. Hardcover Sync
+### 4. Hardcover Sync
 
 **Purpose**: Automatic synchronization from Hardcover "Want-To-Read" list
 
@@ -258,24 +237,6 @@ kubeseal --format yaml \
   > apps/calibre-web/sealedsecret-calibre-smtp.yaml
 ```
 
-### Kindle Sender Credentials
-
-```bash
-kubectl create secret generic kindle-sender \
-  --namespace=media \
-  --from-literal=SMTP_HOST="smtp.gmail.com" \
-  --from-literal=SMTP_PORT="587" \
-  --from-literal=SMTP_USER="your-email@gmail.com" \
-  --from-literal=SMTP_PASSWORD="your-app-password" \
-  --from-literal=KINDLE_EMAIL="your-kindle@kindle.com" \
-  --from-literal=SENDER_EMAIL="your-email@gmail.com" \
-  --dry-run=client -o yaml | \
-kubeseal --format yaml \
-  --controller-name=sealed-secrets \
-  --controller-namespace=flux-system \
-  > apps/kindle-sender/sealedsecret-kindle-sender.yaml
-```
-
 ### Hardcover Sync Credentials
 
 ```bash
@@ -297,7 +258,7 @@ kubeseal --format yaml \
 1. Seal all secrets (see above)
 2. Commit and push changes:
    ```bash
-   git add apps/bookshelf apps/rreading-glasses apps/calibre-web apps/kindle-sender apps/hardcover-sync
+   git add apps/bookshelf apps/rreading-glasses apps/calibre-web apps/hardcover-sync
    git add apps/kustomization.yaml
    git commit -m "Add book management stack"
    git push
@@ -311,7 +272,6 @@ kubeseal --format yaml \
 kubectl apply -k apps/bookshelf/
 kubectl apply -k apps/rreading-glasses/
 kubectl apply -k apps/calibre-web/
-kubectl apply -k apps/kindle-sender/
 kubectl apply -k apps/hardcover-sync/
 ```
 
@@ -345,20 +305,19 @@ kubectl apply -k apps/hardcover-sync/
 
 ```bash
 # All book stack pods
-kubectl get pods -n media -l 'app.kubernetes.io/name in (bookshelf,rreading-glasses,calibre-web,kindle-sender,hardcover-sync)'
+kubectl get pods -n media -l 'app.kubernetes.io/name in (bookshelf,rreading-glasses,calibre-web,hardcover-sync)'
 
 # Individual components
 kubectl get pods -n media -l app.kubernetes.io/name=bookshelf
 kubectl get pods -n media -l app.kubernetes.io/name=rreading-glasses
 kubectl get pods -n media -l app.kubernetes.io/name=calibre-web
-kubectl get pods -n media -l app.kubernetes.io/name=kindle-sender
 kubectl get pods -n media -l app.kubernetes.io/name=hardcover-sync
 ```
 
 ### Check Services
 
 ```bash
-kubectl get svc -n media | grep -E "(bookshelf|rreading|calibre|kindle|hardcover)"
+kubectl get svc -n media | grep -E "(bookshelf|rreading|calibre|hardcover)"
 ```
 
 ### Check Ingresses
@@ -378,9 +337,6 @@ kubectl logs -n media -l app.kubernetes.io/name=rreading-glasses -f
 
 # Calibre-Web
 kubectl logs -n media -l app.kubernetes.io/name=calibre-web -f
-
-# Kindle Sender
-kubectl logs -n media -l app.kubernetes.io/name=kindle-sender -f
 
 # Hardcover Sync
 kubectl logs -n media -l app.kubernetes.io/name=hardcover-sync -f
@@ -463,25 +419,6 @@ kubectl exec -n media -it <calibre-web-pod> -- ls /media/books/calibre-library/m
 - Check sender email is approved in Amazon Kindle settings
 - Test SMTP connection from pod
 
-### Kindle Sender Issues
-
-**Files not being sent**:
-```bash
-# Check logs for errors
-kubectl logs -n media -l app.kubernetes.io/name=kindle-sender -f
-
-# Verify watch path has files
-kubectl exec -n media -it <kindle-sender-pod> -- ls -la /media/books/
-
-# Check database
-kubectl exec -n media -it <kindle-sender-pod> -- ls -la /data/
-```
-
-**SMTP errors**:
-- Same troubleshooting as Calibre-Web email issues
-- Check network policy allows SMTP egress
-- Verify SMTP port (587 vs 465 vs 25)
-
 ## Security
 
 ### Network Policies
@@ -491,7 +428,6 @@ All components have strict network policies:
 - **Bookshelf**: Ingress from Traefik only, egress to rreading-glasses and HTTPS
 - **rreading-glasses**: Ingress from Bookshelf only, egress to PostgreSQL and HTTPS
 - **Calibre-Web**: Ingress from Traefik only, egress to SMTP and HTTPS
-- **Kindle Sender**: No ingress, egress to SMTP and DNS only
 
 ### Pod Security
 
@@ -540,7 +476,6 @@ Configure Alertmanager alerts for:
 - `rreading-glasses-postgresql-data` (8Gi) - Metadata cache
 - `calibre-web-config` (1Gi) - Calibre-Web settings
 - `calibre-web-library` (2Gi) - Managed library database and book files; retain-policy volume
-- `kindle-sender-data` (100Mi) - Sent files database
 - `hardcover-sync-data` (100Mi) - Synced books tracking database
 
 **Longhorn snapshots**:
@@ -548,6 +483,31 @@ Configure Alertmanager alerts for:
 # Create snapshot via Longhorn UI or kubectl
 kubectl annotate pvc bookshelf-config -n media snapshot.longhorn.io/create=backup-$(date +%Y%m%d)
 ```
+
+### Kindle Sender retirement
+
+The application, retained-PVC manifest, dormant runtime manifests/source,
+dedicated image acceptance workflow/tests, sealed credential manifest, and
+unused Grafana dashboard have been removed from GitOps source. Calibre-Web's
+independent email support and EPUB-rewrite disable settings are unchanged.
+Historical CA audit reports and acceptance receipts remain historical evidence,
+not active deployment instructions.
+
+This source cleanup does **not** authorize or perform storage or credential
+deletion. The last retained PVC manifest had both Helm keep and Flux
+`prune: disabled` annotations, so removing its inclusion is not a data-deletion
+mechanism. Until a separately approved retirement is verified, retain:
+
+- PVC `media/kindle-sender-data` (100Mi), its bound PV, and Longhorn volume
+  `pvc-1dc711b9-a2ab-4028-9040-6aa54a560edd`
+  (volume UID `242d7d7e-569d-4b5c-8557-c275ebfdd61e`).
+- Associated Longhorn replica data, snapshots, backups, and backup-volume records.
+- NAS source books and any surviving application Secret/SealedSecret objects.
+
+Later live cleanup needs fresh, read-only consumer/attachment/backup evidence and
+explicit data-retirement scope. Serialize it with controller maintenance work and
+rederive native maintenance contracts that include this volume before changing
+storage; do not weaken existing guards.
 
 ### Updates
 
@@ -581,9 +541,8 @@ Total resource allocation:
 | rreading-glasses | 50m | 200m | 128Mi | 256Mi |
 | PostgreSQL | 50m | 200m | 128Mi | 256Mi |
 | Calibre-Web | 100m | 500m | 256Mi | 512Mi |
-| Kindle Sender | 25m | 100m | 32Mi | 64Mi |
 | Hardcover Sync | 25m | 100m | 32Mi | 64Mi |
-| **Total** | **350m** | **2100m** | **832Mi** | **2.12Gi** |
+| **Total** | **325m** | **2000m** | **800Mi** | **2.06Gi** |
 
 ### Storage Usage
 
@@ -592,9 +551,8 @@ Total storage allocation:
 - rreading-glasses-postgresql-data: 8Gi
 - calibre-web-config: 1Gi
 - calibre-web-library: 2Gi
-- kindle-sender-data: 100Mi
 - hardcover-sync-data: 100Mi
-- **Total PVC**: ~12.2Gi
+- **Total active PVC**: ~12.1Gi
 
 Calibre-Web book files are on its Longhorn library PVC; the other book services
 retain their existing shared-media storage.

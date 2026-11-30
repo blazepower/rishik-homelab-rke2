@@ -353,7 +353,7 @@ Hardcover Sync is part of the complete book management ecosystem:
 3. **Acquisition**: Bookshelf automatically searches for and downloads the books
 4. **Metadata Enhancement**: rreading-glasses provides enriched metadata
 5. **Organization**: Books are organized in Calibre library format
-6. **Reading**: Access via Calibre-Web or Kindle Sender
+6. **Reading**: Access via Calibre-Web or download EPUBs through OPDS on CrossPoint or KOReader
 
 ### Dependencies
 
@@ -391,7 +391,7 @@ This service enables a seamless workflow:
 3. **Metadata Resolution**: rreading-glasses enhances book information
 4. **Bookshelf Addition**: Books are automatically added to Bookshelf
 5. **Acquisition**: Bookshelf handles downloading and organizing
-6. **Delivery**: Kindle Sender automatically delivers to your device
+6. **Delivery**: Download the unchanged EPUB through Calibre-Web OPDS on CrossPoint or KOReader
 
 This eliminates manual book management while maintaining control through Hardcover's curation.
 

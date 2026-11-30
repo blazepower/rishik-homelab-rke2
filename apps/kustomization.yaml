@@ -18,7 +18,6 @@ resources:
   - bookshelf
   - rreading-glasses
   - calibre-web
-  - kindle-sender
   - homepage
   - syncthing
   - hardcover-sync

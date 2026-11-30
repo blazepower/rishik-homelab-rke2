@@ -19,7 +19,7 @@ Homepage is a modern, fully static, fast, secure fully proxied, highly customiza
 The chart includes pre-configured service groups for:
 
 - **Media**: Plex, Overseerr, Sonarr, Radarr, Bazarr, Prowlarr, SABnzbd
-- **Documents & Books**: Paperless-ngx, Calibre-web, Bookshelf, Kindle-sender, RReading-glasses
+- **Documents & Books**: Paperless-ngx, Calibre-web, Bookshelf, RReading-glasses
 - **Productivity**: Kaneo, Homebox, Sure-finance
 
 ## Values

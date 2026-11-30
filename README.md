@@ -52,7 +52,6 @@ apps/
 ├── homebox/                    # Homebox inventory management
 ├── homepage/                   # Homepage dashboard
 ├── kaneo/                      # Kaneo project management
-├── kindle-sender/              # Retired delivery service; retained history PVC
 ├── overseerr/                  # Overseerr media request management
 ├── paperless-ngx/              # Paperless-ngx document management
 ├── plex/                       # Plex media server

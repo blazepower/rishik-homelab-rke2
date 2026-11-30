@@ -98,13 +98,9 @@ TLS, search/plugins, other custom contexts, VPN or production authentication are
 cleared. Localhost authentication bypass exists only in the unpublished,
 loopback-bound, network-disabled disposable profile; no real config is used.
 
-The retired Kindle Sender has a pinned Go 1.27.4 rebuild and non-publishing
-Linux acceptance workflow. Native tests use the exact eight public SPKIs and
-require certificate-policy rejection, not an arbitrary handshake failure.
-The maintained static-CGO/SQLite image must pass before publication and a
-separately reviewed immutable release pin if reactivation is ever authorized.
-The active kustomization retains only the historical data PVC; this preparation
-does not restore the sender runtime, publish its image or reactivate it.
+Kindle Sender is permanently retired; its source, manifests, and dedicated
+rebuild/acceptance workflow have been removed. Retained data is tracked separately
+in the [book stack retirement record](book-management-stack.md#kindle-sender-retirement).
 The historical Go 1.27.3 acceptance passed again at `93c0ffa` in
 [run 40951095407](https://github.com/blazepower/rishik-homelab-rke2/actions/runs/40951095407),
 with the same accepted binary and public bundle hashes as `7ee1cf9`.

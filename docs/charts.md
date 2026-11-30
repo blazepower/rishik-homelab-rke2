@@ -31,7 +31,7 @@ Use it when the app fits this shape:
 - Common operational sugar: probes, reloader annotations, common labels
 
 Examples that fit cleanly: `sonarr`, `radarr`, `bazarr`, `prowlarr`,
-`bookshelf`, `kindle-sender`, `syncthing`, `calibre-web`, `sabnzbd`,
+`bookshelf`, `syncthing`, `calibre-web`, `sabnzbd`,
 `qbittorrent` (with gluetun sidecar), `overseerr`.
 
 Why bother: it gives you sidecars, probes, reloader, labels, ingress and

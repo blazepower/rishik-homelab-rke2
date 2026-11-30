@@ -164,8 +164,9 @@ Reader setup:
 The X3 pulls books when selected in OPDS; it does not need File Transfer mode for
 these downloads. Computer-pushed uploads still require File Transfer mode.
 Avoid overwriting books already on either reader, which can reset local progress.
-The former automatic `kindle-sender` email service is retired; its history PVC
-and the NAS originals remain intact.
+The former automatic `kindle-sender` email service is permanently retired.
+See the [retirement record](../../docs/book-management-stack.md#kindle-sender-retirement)
+for the separate retained-data boundary; NAS originals are not part of cleanup.
 
 After cutover, use the authenticated admin UI to change any default password,
 keep anonymous browsing and public registration disabled, enable book uploading,
@@ -373,11 +374,6 @@ of its database and all associated book files.
 - Calibre-Web provides the reading and browsing interface
 - Bookshelf retains its NFS library; import selected book files into Calibre-Web
   through the authenticated UI. It is not a writer of the Longhorn library.
-
-### With Kindle Sender
-- Manual email delivery via Calibre-Web UI
-- Kindle Sender retains its existing NFS watch directory; new Calibre-Web uploads
-  do not automatically appear there.
 
 ## Notes
 

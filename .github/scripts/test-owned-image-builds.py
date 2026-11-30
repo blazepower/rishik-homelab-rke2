@@ -73,6 +73,18 @@ class OwnedBuildTests(unittest.TestCase):
         self.assertIn("FROM golang:1.27.4-bookworm AS build", hardcover)
         self.assertIn("ge 20250419~deb12u2", hardcover)
 
+    def test_retired_kindle_sender_has_no_gitops_or_build_entrypoints(self):
+        resources = (ROOT / "apps/kustomization.yaml").read_text()
+        self.assertNotRegex(resources, r"(?m)^\s*-\s+kindle-sender/?\s*$")
+        for path in (
+            "apps/kindle-sender",
+            ".github/workflows/kindle-ca-build.yaml",
+            ".github/scripts/verify-kindle-ca.py",
+            ".github/scripts/test-kindle-ca-build.py",
+            "infrastructure/monitoring/dashboards/dashboard-kindle-sender.yaml",
+        ):
+            self.assertFalse((ROOT / path).exists(), path)
+
     def test_retired_cooklang_preserves_archived_configuration_and_certificates(self):
         resources = (ROOT / "apps/cooklang/kustomization.yaml").read_text()
         self.assertNotIn("helmrelease.yaml", resources)
