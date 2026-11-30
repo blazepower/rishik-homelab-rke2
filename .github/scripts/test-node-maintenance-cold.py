@@ -845,6 +845,144 @@ class ColdTests(unittest.TestCase):
         self.coordinator.mutate(row, "suspend", True)
         return row
 
+    def test_parallel_readiness_bounds_fresh_api_reads_without_writes_or_cached_success(self):
+        rows = [row for row in self.plan["controllers"] if row["original"]["replicas"] > 0][:8]
+        native = self.api.get
+        barrier = threading.Barrier(4, timeout=10)
+        mutex = threading.Lock()
+        active, peak, entered = 0, 0, 0
+        threads = set()
+        resources = copy.deepcopy(self.api.resources)
+        journal = self.journal.read()
+
+        def read(*args, **kwargs):
+            nonlocal active, peak, entered
+            with mutex:
+                entered += 1
+                first_wave = entered <= 4
+                active += 1
+                peak = max(peak, active)
+                threads.add(threading.get_ident())
+            try:
+                if first_wave:
+                    barrier.wait()
+                return native(*args, **kwargs)
+            finally:
+                with mutex:
+                    active -= 1
+
+        with patch.object(self.api, "get", side_effect=read):
+            self.coordinator.replicas_ready_all(rows)
+        self.assertEqual(entered, len(rows))
+        self.assertEqual(peak, 4)
+        self.assertNotIn(threading.get_ident(), threads)
+        self.assertEqual(self.api.resources, resources)
+        self.assertEqual(self.journal.read(), journal)
+        self.assertEqual(self.api.events, [])
+        row = rows[0]
+        native(c.RESOURCES[row["kind"]], row["namespace"], row["name"])["status"]["observedGeneration"] = 0
+        with self.assertRaisesRegex(RuntimeError, "original replicas not Ready"):
+            self.coordinator.replicas_ready_all(rows)
+        self.assertEqual(self.journal.read(), journal)
+        self.assertEqual(self.api.events, [])
+
+    def test_parallel_readiness_failure_joins_inflight_checks_before_return(self):
+        rows = [row for row in self.plan["controllers"] if row["original"]["replicas"] > 0][:2]
+        native = self.api.get
+        second_started, failure_seen, release_second, caller_finished = (threading.Event() for _ in range(4))
+        errors = []
+
+        def read(resource, namespace=None, name=None):
+            if name == rows[0]["name"]:
+                self.assertTrue(second_started.wait(10))
+                failure_seen.set()
+                raise RuntimeError("Original controller API read failed")
+            second_started.set()
+            self.assertTrue(release_second.wait(10))
+            return native(resource, namespace, name)
+
+        def validate():
+            try:
+                self.coordinator.replicas_ready_all(rows)
+            except RuntimeError as error:
+                errors.append(str(error))
+            finally:
+                caller_finished.set()
+
+        caller = threading.Thread(target=validate)
+        with patch.object(self.api, "get", side_effect=read):
+            caller.start()
+            try:
+                self.assertTrue(failure_seen.wait(10))
+                self.assertFalse(caller_finished.wait(0.1))
+            finally:
+                release_second.set()
+                caller.join(10)
+        self.assertFalse(caller.is_alive())
+        self.assertTrue(caller_finished.is_set())
+        self.assertEqual(errors, ["Original controller API read failed"])
+        self.assertEqual(self.api.events, [])
+        self.assertEqual(self.journal.read()["mutations"], {})
+
+    def test_restored_replica_noop_checks_lock_and_binding_without_storage_or_patch(self):
+        rows = [next(row for row in self.plan["controllers"] if row["name"] == "homebox"),
+                next(row for row in self.plan["controllers"] if row["original"]["replicas"] == 0)]
+        with patch.object(c, "cold_storage") as storage, \
+                patch.object(self.coordinator, "mount_handler_gated") as handler, \
+                patch.object(self.api, "patch") as write:
+            for row in rows:
+                self.coordinator.mutate(row, "replicas", row["original"]["replicas"], restoring=True)
+            storage.assert_not_called()
+            handler.assert_not_called()
+            write.assert_not_called()
+            row = rows[0]
+            self.api.get(c.RESOURCES[row["kind"]], row["namespace"], row["name"])["metadata"]["uid"] = "foreign"
+            with self.assertRaisesRegex(RuntimeError, "identity/owner drift"):
+                self.coordinator.mutate(row, "replicas", row["original"]["replicas"], restoring=True)
+            self.api.get("configmap", "kube-system", c.m.LOCK)["data"]["run_id"] = "foreign"
+            with self.assertRaisesRegex(RuntimeError, "lock ownership"):
+                self.coordinator.mutate(row, "replicas", row["original"]["replicas"], restoring=True)
+            write.assert_not_called()
+        self.assertEqual(self.journal.read()["mutations"], {})
+
+    def test_replica_restore_removes_originally_absent_field_instead_of_skipping_by_count(self):
+        self.freeze_mount_handler()
+        row = copy.deepcopy(next(row for row in self.plan["controllers"] if row["name"] == "homebox"))
+        original = copy.deepcopy(self.api.get(c.RESOURCES[row["kind"]], row["namespace"], row["name"])["spec"])
+        del original["replicas"]
+        row["original"]["replicas_present"] = False
+        row["spec_sha256"] = c.sha(c.canonical(original))
+        with patch.object(c, "cold_storage", wraps=c.cold_storage) as storage:
+            self.coordinator.mutate(row, "replicas", row["original"]["replicas"], restoring=True)
+        storage.assert_called_once()
+        self.assertNotIn("replicas", self.api.get(c.RESOURCES[row["kind"]], row["namespace"], row["name"])["spec"])
+
+    def test_replica_restore_rechecks_storage_after_dry_run_before_intent_or_write(self):
+        self.freeze_mount_handler()
+        for row in self.plan["controllers"]:
+            if (row["namespace"], row["name"]) in c.OPERATORS:
+                self.coordinator.mutate(row, "replicas", 0)
+        row = next(row for row in self.plan["controllers"] if row["name"] == "homebox")
+        self.coordinator.mutate(row, "replicas", 0)
+        native = self.api.patch
+        mutations = copy.deepcopy(self.journal.read()["mutations"])
+        events = copy.deepcopy(self.api.events)
+
+        def preview(*args, **kwargs):
+            result = native(*args, **kwargs)
+            if kwargs.get("dry_run"):
+                replica = next(replica for replica in self.api.items("replicas.longhorn.io")
+                               if replica["spec"]["volumeName"] == "regular-fixture")
+                replica["status"]["currentState"] = "starting"
+            return result
+
+        with patch.object(self.api, "patch", side_effect=preview), \
+                self.assertRaisesRegex(RuntimeError, "two clean copies"):
+            self.coordinator.mutate(row, "replicas", row["original"]["replicas"], restoring=True)
+        self.assertEqual(self.api.events, events)
+        self.assertEqual(self.journal.read()["mutations"], mutations)
+        self.assertEqual(self.api.get(c.RESOURCES[row["kind"]], row["namespace"], row["name"])["spec"]["replicas"], 0)
+
     def mount_handler_job(self):
         cron = self.api.get("cronjobs", *c.CROSS_PRODUCER)
         job = self.api.add("jobs", obj("Job", "kube-system", "media-mount-handler-29924965",

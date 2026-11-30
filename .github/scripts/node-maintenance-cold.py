@@ -4,6 +4,7 @@
 import argparse
 import base64
 import copy
+from concurrent.futures import ThreadPoolExecutor
 import datetime
 import hashlib
 import importlib.util
@@ -1662,13 +1663,6 @@ class Coordinator:
             if (row["namespace"], row["name"]) == CROSS_PRODUCER:
                 mount_handler_contract(obj)
                 mount_handler_scope(self.api)
-            if field == "replicas":
-                if (not restoring and (row["namespace"], row["name"]) not in OPERATORS
-                        or restoring and not state.get("producer_warmup_complete")
-                        and any(entry["row"]["kind"] == "CronJob"
-                                and (entry["row"]["namespace"], entry["row"]["name"]) == CROSS_PRODUCER
-                                for entry in state["mutations"].values())):
-                    self.mount_handler_gated()
             mutable = ("replicas",) if field == "replicas" else ("suspend",) if field == "suspend" else ()
             if field == "budget":
                 mutable = ("minAvailable", "maxUnavailable")
@@ -1684,8 +1678,19 @@ class Coordinator:
                         in (row["original"][field], 0 if field == "replicas" else True),
                         "Original or coordinator-owned state required; no foreign drift overwrite")
             changes, expected = mutation_patch(row, obj, field, value, restoring)
+            if restoring and field == "replicas" and obj["spec"] == expected["spec"]:
+                return
+            if field == "replicas":
+                if (not restoring and (row["namespace"], row["name"]) not in OPERATORS
+                        or restoring and not state.get("producer_warmup_complete")
+                        and any(entry["row"]["kind"] == "CronJob"
+                                and (entry["row"]["namespace"], entry["row"]["name"]) == CROSS_PRODUCER
+                                for entry in state["mutations"].values())):
+                    self.mount_handler_gated()
             if changes:
                 assert_admission(self.api.patch(row, obj, changes, dry_run=True), expected, row)
+                if restoring and field == "replicas" and (row["namespace"], row["name"]) not in OPERATORS:
+                    cold_storage(self.plan, self.policy, self.api)
                 entry = state["mutations"].setdefault(key(row), {"row": row, "fields": []})
                 if field not in entry["fields"]:
                     entry["fields"].append(field)
@@ -2066,6 +2071,10 @@ class Coordinator:
         if original == 0:
             self.controllers_stopped([row])
 
+    def replicas_ready_all(self, rows):
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            list(executor.map(self.replicas_ready, rows))
+
     def recover(self, success=False):
         return self.journal.recovery(lambda: self._recover(success))
 
@@ -2151,17 +2160,14 @@ class Coordinator:
         for rows, phase in ((backends, "restoring-backends"), (consumers, "restoring-consumers")):
             self.phase(phase)
             for row in rows:
-                cold_storage(self.plan, self.policy, self.api)
                 self.mutate(row, "replicas", row["original"]["replicas"], restoring=True)
-            for row in rows:
-                self.wait(lambda r=row: self.replicas_ready(r))
+            self.wait(lambda batch=rows: self.replicas_ready_all(batch))
         for row in self.plan["autoscalers"]:
             if changed(row):
                 self.mutate(row, "pause", False, restoring=True)
         for row in operators:
             self.mutate(row, "replicas", row["original"]["replicas"], restoring=True)
-        for row in operators:
-            self.wait(lambda r=row: self.replicas_ready(r))
+        self.wait(lambda: self.replicas_ready_all(operators))
         self.wait(self.autoscaling_restored)
         for row in self.plan["temporary_pdbs"]:
             if changed(row):
@@ -2200,8 +2206,7 @@ class Coordinator:
                     "Original HPA owner references not restored")
 
     def original_state(self):
-        for row in self.plan["controllers"]:
-            self.replicas_ready(row)
+        self.original_controllers()
         self.autoscaling_restored()
         for row in self.plan["schedules"] + self.plan["reconciliation"] + self.plan["temporary_pdbs"]:
             obj = self.api.get(RESOURCES[row["kind"]], row["namespace"], row["name"])
@@ -2261,8 +2266,7 @@ class Coordinator:
                 assert_binding(sets[replica["uid"]], replica)
 
     def original_controllers(self):
-        for row in self.plan["controllers"]:
-            self.replicas_ready(row)
+        self.replicas_ready_all(self.plan["controllers"])
 
     def complete(self, state, success):
         self.gate(state)

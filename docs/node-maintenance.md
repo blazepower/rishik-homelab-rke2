@@ -1425,6 +1425,22 @@ acceptance `1795854697`. None is a kernel44 or new-run receipt.
 
 ### Nonsecret canonical bundle and native validation
 
+Future cold-recovery bundles validate controller readiness with at most four
+concurrent read-only API checks. Each backend, consumer and operator group must
+be entirely Ready before recovery advances; the existing bounded wait applies
+to the whole group. All reads are fresh on each retry, failures propagate, and
+in-flight checks finish before the writer resumes. Journal transactions, replica
+patches, storage rebuilds, host operations and node upgrades remain serialized.
+
+Recovery retries still validate the lock, source, original UID/owner and full
+non-replica specification of every workload. An already-restored replica
+specification does not trigger another patch, producer gate or full storage scan.
+Each actual backend/consumer replica restoration retains the full two-copy,
+physical-disk and snapshot-attachment gate, checked after server dry-run and
+before its durable intent/live UID/resourceVersion-tested patch. The initial and
+final full storage gates remain mandatory. This is a future source change only:
+never replace an issued bundle, live recovery guard, journal or clock.
+
 `node-config\maintenance\worker1-source.sha256` lists the six deployment
 members and six directly coupled test/support files, hashed from canonical
 Git LF bytes. It excludes credentials, kubeconfigs, Secrets, application data,
@@ -1495,9 +1511,13 @@ filesystem required; no permission mocks”**:
 Both class decorators require POSIX and actual `geteuid()==0`. Run the aggregate
 above on genuine isolated Linux root, not by overriding platform/UID checks.
 
-Canonical-bundle Windows validation: `Worker1Tests` **28 passed**; aggregate
-**287 run, 272 passed, 15 skipped**. These are source/contract simulations,
-not execution of the native boot unit or Kubernetes canary.
+`Worker1Tests.test_expanded_canary_signal_reaches_its_own_shell` additionally
+requires actual POSIX self-signal execution; it is the sixteenth Windows skip.
+
+Canonical-bundle Windows validation: aggregate **300 run, 284 passed,
+16 skipped**. The new readiness checks use real bounded threads against a
+simulated API. These remain source/contract tests, not execution of the native
+boot unit, Kubernetes canary or a live recovery.
 
 Default worker2 CLI, v1 peer pairing/protocol, one-copy salvage quarantine and
 issued clocks remain separate. Operation timing retains NULL deadlines;
