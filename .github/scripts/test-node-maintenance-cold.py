@@ -7,9 +7,11 @@ from contextlib import contextmanager, ExitStack
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shlex
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -4215,6 +4217,25 @@ class Worker1Tests(unittest.TestCase):
             self.api.canary_write("create", manifest, "kube-system", dry_run=True)
         self.assertEqual(self.c.canary_admission_preflight(self.plan, self.api), self.plan["canary_admission"])
         self.assertFalse(any(event[0] == "canary" and not event[-1] for event in self.api.events))
+
+    def test_canary_self_signal_survives_kubelet_dollar_expansion(self):
+        manifest = self.c.canary_manifest(self.plan, self.journal.read(), "0" * 32)
+        script = manifest["spec"]["containers"][0]["command"][2]
+        signal = next(line.strip() for line in script.splitlines() if line.strip().startswith("kill -USR1 "))
+        self.assertEqual(signal.replace("$$", "$"), 'kill -USR1 "$$"')
+
+    @unittest.skipUnless(os.name == "posix", "Actual POSIX self-signal execution required")
+    def test_expanded_canary_signal_reaches_its_own_shell(self):
+        signal = next(line.strip() for line in self.c.CANARY_SCRIPT.splitlines()
+                      if line.strip().startswith("kill -USR1 "))
+        prefix = "received=0; trap 'received=1' USR1; "
+        result = subprocess.run(["/bin/sh", "-ec",
+                                 prefix + signal.replace("$$", "$") + '; test "$received" = 1'],
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        broken = subprocess.run(["/bin/sh", "-ec", prefix + 'kill -USR1 "$"'],
+                                capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(broken.returncode, 0)
 
     def test_canary_priority_class_drift_and_missing_admission_binding_fail_closed(self):
         priority = self.api.get("priorityclasses", name="application-low")

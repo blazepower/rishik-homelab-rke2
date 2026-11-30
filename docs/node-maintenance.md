@@ -1349,6 +1349,13 @@ changed. Full worker1 planning now server-previews the exact canary Pod as
 well as the resource pause/restoration patches, before a lock is acquired.
 The same admitted Pod specification is rechecked before first pause.
 
+The shell self-signal uses `$$$$` in the Pod command: kubelet expands each
+`$$` pair before execution, leaving the shell's actual `$$` process ID.
+A server-side admission preview does not execute this expansion. The focused
+regression also executes the expanded self-signal on POSIX; real enforced
+newboot canary success remains mandatory. Do not retrofit this correction
+into an issued failed canary or treat cleanup as a successful outcome.
+
 ### Integrated post-boot producer and recovery contract
 
 Registration installs and enables (without `--now`) the exact root oneshot

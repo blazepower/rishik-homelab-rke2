@@ -126,7 +126,7 @@ test "$(id -u)" = 70
 profile=$(cat /proc/self/attr/current)
 case "$profile" in "cri-containerd.apparmor.d (enforce)"|cri-containerd.apparmor.d//\&*"(enforce)") ;; *) exit 41 ;; esac
 trap ":" USR1
-kill -USR1 "$$"
+kill -USR1 "$$$$"
 if denial=$(dd if=/proc/kcore of=/dev/null bs=1 count=1 2>&1); then exit 42; fi
 case "$denial" in *"Permission denied"*|*"Operation not permitted"*) ;; *) exit 43 ;; esac
 printf "%s\n" "NMCW1:$1:RuntimeDefault:UID70:SELF-SIGNAL:PROTECTED-READ-DENIED"
