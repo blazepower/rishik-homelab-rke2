@@ -1,7 +1,10 @@
 """Local source simulations; native filesystem cases never mock POSIX ownership."""
 
 import copy
+from contextlib import ExitStack, contextmanager
+import errno
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -9,6 +12,8 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
+from types import SimpleNamespace
 import unittest
 import uuid
 from unittest.mock import Mock, patch
@@ -157,6 +162,21 @@ class MemoryLifecycle(m.Lifecycle):
         if self.fail_at == "backup":
             raise RuntimeError("simulated changed recovery")
         return {}
+
+    def publish_nginx_config(self):
+        self.events.append("nginx-exclusive-config")
+        self.phase("ingress-config-published", nginx={"phase": "published"})
+
+    def nginx_configuration_proof(self):
+        m.require(self.state.get("nginx", {}).get("phase") == "published",
+                  "Simulated missing owned NGINX config")
+        self.events.append("nginx-config-proof")
+        return {"configuration": {"disabled": [m.NGINX]}}
+
+    def wait_nginx_absence(self):
+        self.events.append("nginx-postboot-absence")
+        return {"chart_absent": True, "controllers_absent": True,
+                "active_controller_pods_absent": True, "remaining": []}
 
     def drain_inventory(self):
         return [], ["old-forensic"], ["genuine-mirror", "genuine-ds"]
@@ -670,7 +690,8 @@ class LifecycleTests(unittest.TestCase):
 
     def test_full_postboot_health_failure_preserves_lock_and_completed_false(self):
         value = MemoryLifecycle()
-        value.state.update(phase="reboot-intent", host_packages_complete=True)
+        value.state.update(phase="reboot-intent", host_packages_complete=True,
+                           nginx={"phase": "published"})
         value.fail_at = "health-new"
         with patch.object(m.Path, "exists", return_value=False), self.assertRaises(RuntimeError):
             value.postboot()
@@ -730,6 +751,671 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["env"]["NEEDRESTART_MODE"], "l")
         self.assertEqual(run.call_args.kwargs["env"]["DEBIAN_FRONTEND"], "noninteractive")
         self.assertIsNone(run.call_args.kwargs["timeout"])
+
+
+class UnitStatusTests(unittest.TestCase):
+    @staticmethod
+    def properties(job=""):
+        return {"LoadState": "loaded", "ActiveState": "active", "SubState": "running",
+                "UnitFileState": "enabled", "MainPID": "7", "ControlPID": "0", "Job": job,
+                "FragmentPath": "/usr/lib/systemd/system/fixture.service", "DropInPaths": "",
+                "ControlGroup": "/system.slice/fixture.service", "NeedDaemonReload": "no"}
+
+    @staticmethod
+    def output(properties):
+        return "".join(key + "=" + value + "\n" for key, value in properties.items()).encode()
+
+    def test_actual_reader_normalizes_only_complete_exact_empty_job(self):
+        for job in ("", "0"):
+            properties = self.properties(job)
+            with self.subTest(job=job), patch.object(
+                    m.subprocess, "run", return_value=subprocess.CompletedProcess(
+                        [], 0, self.output(properties))) as run:
+                observed = m.Lifecycle.unit_status(None, "fixture.service")
+            self.assertEqual(observed, {**properties, "Job": "0"})
+            self.assertEqual(run.call_args.args[0][:3],
+                             ["/usr/bin/systemctl", "show", "fixture.service"])
+            self.assertEqual(observed["ActiveState"], "active")
+            self.assertEqual(observed["MainPID"], "7")
+
+    def test_actual_reader_requires_every_property_before_normalization(self):
+        original = self.properties()
+        for missing in original:
+            properties = {key: value for key, value in original.items() if key != missing}
+            with self.subTest(missing=missing), patch.object(
+                    m.subprocess, "run", return_value=subprocess.CompletedProcess(
+                        [], 0, self.output(properties))), self.assertRaisesRegex(
+                            RuntimeError, "Incomplete native systemd status"):
+                m.Lifecycle.unit_status(None, "fixture.service")
+
+    def test_actual_nonservice_reader_requires_common_keys_without_fabricating_service_pids(self):
+        common = {key: value for key, value in self.properties().items()
+                  if key not in ("MainPID", "ControlPID", "ControlGroup")}
+        for name in ("fixture.timer", "fixture.socket"):
+            with self.subTest(unit=name), patch.object(
+                    m.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, self.output(common))):
+                observed = m.Lifecycle.unit_status(None, name)
+                self.assertEqual(observed, {**common, "Job": "0"})
+                self.assertNotIn("MainPID", observed)
+            for missing in common:
+                partial = {key: value for key, value in common.items() if key != missing}
+                with self.subTest(unit=name, missing=missing), patch.object(
+                        m.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, self.output(partial))), \
+                        self.assertRaises(RuntimeError):
+                    m.Lifecycle.unit_status(None, name)
+
+    def test_actual_headless_idle_guard_rejects_preserved_queued_jobs(self):
+        for job in ("1", "42", "4294967295"):
+            properties = {**self.properties(job), "LoadState": "masked", "UnitFileState": "masked",
+                          "ActiveState": "inactive", "SubState": "dead", "MainPID": "0",
+                          "ControlPID": "0", "FragmentPath": "/dev/null", "ControlGroup": ""}
+            with self.subTest(job=job), patch.object(m, "HEADLESS", ("fixture.service",)), \
+                    patch.object(m.subprocess, "run", return_value=subprocess.CompletedProcess(
+                        [], 0, self.output(properties))), \
+                    patch.object(m, "command", return_value=b"multi-user.target\n") as command:
+                self.assertEqual(m.Lifecycle.unit_status(None, "fixture.service")["Job"], job)
+                with self.assertRaisesRegex(RuntimeError, "not inert/masked"):
+                    m.Lifecycle.headless_audit(object.__new__(m.Lifecycle))
+                command.assert_called_once_with(["/usr/bin/systemctl", "get-default"])
+
+    def test_actual_reader_rejects_whitespace_malformed_and_ambiguous_jobs(self):
+        for job in (" ", "\t", "\r", "\n", "\v", "\f", "\x85", "\u2028", "0 ", " 0",
+                    "00", "01", "-1", "+0", "1.0", "unknown", "0 /job/1"):
+            with self.subTest(job=repr(job)), patch.object(
+                    m.subprocess, "run", return_value=subprocess.CompletedProcess(
+                        [], 0, self.output(self.properties(job)))), self.assertRaises(RuntimeError):
+                m.Lifecycle.unit_status(None, "fixture.service")
+        for duplicate in ("", "0"):
+            output = self.output(self.properties("42")) + ("Job=" + duplicate + "\n").encode()
+            with self.subTest(duplicate=duplicate), patch.object(
+                    m.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, output)), \
+                    self.assertRaisesRegex(RuntimeError, "Ambiguous native systemd status"):
+                m.Lifecycle.unit_status(None, "fixture.service")
+
+
+class EnvironmentFramingTests(unittest.TestCase):
+    def test_native_shaped_interspersed_empty_records_preserve_all_named_entries(self):
+        names = [b"ENVIRONMENT_META_CASE"] + [("ENV_META_%02d" % index).encode() for index in range(1, 9)]
+        records = []
+        for index, name in enumerate(names):
+            if index < 8:
+                records.append(b"")
+            records.append(name + b"=" + b"v" * (21 if index == 0 else 26))
+            records.append(b"")
+        data = b"\0".join(records) + b"\0"
+        self.assertEqual((len(data), len(records), records.count(b"")), (373, 26, 17))
+        self.assertEqual(max(map(len, names)), 21)
+        self.assertEqual(m.environment_names(io.BytesIO(data)), set(names))
+        self.assertEqual(m.environment_names(io.BytesIO(b"\0" * 17)), set())
+
+    def test_padding_cannot_hide_overrides_or_credential_names_or_read_their_values(self):
+        prefix = b"\0" * 8 + b"ENV_META=opaque\0" + b"\0" * 9
+        for name in (b"RKE2_CONFIG_FILE", b"RKE2_DISABLE", b"RKE2_TOKEN"):
+            stream = io.BytesIO(prefix + name + b"=unread-sentinel\0")
+            with self.subTest(name=name), self.assertRaises(RuntimeError):
+                m.environment_names(stream)
+            self.assertEqual(stream.tell(), len(prefix) + len(name) + 1)
+
+    def test_padding_does_not_relax_malformed_key_termination_or_size_guards(self):
+        for record in (b"MISSING_EQUALS\0", b"BAD-KEY=opaque\0", b"=opaque\0",
+                       b"A" * 257 + b"=opaque\0", b"ENV_META=unterminated", b"UNTERMINATED_KEY"):
+            with self.subTest(record_type=record[:16]), self.assertRaises(RuntimeError):
+                m.environment_names(io.BytesIO(b"\0" * 17 + record))
+        with self.assertRaisesRegex(RuntimeError, "exceeds its bound"):
+            m.environment_names(io.BytesIO(b"\0" * (1024 * 1024 + 1)))
+
+
+def config_fixture(directory):
+    value = object.__new__(m.Lifecycle)
+    value.contract, value.policy = fixture()
+    value.root = directory / "source"
+    root = directory / "rke2"
+    dropins = root / "config.yaml.d"
+    proc = directory / "proc"
+    fragment = (REPO / m.NGINX_MEMBER).read_bytes().replace(b"\r\n", b"\n")
+    value.contract["source_hashes"]["bundle/" + m.NGINX_MEMBER] = m.sha(fragment)
+    value.state = {"phase": "backup-verified", "completed": False, "deadline_epoch": None}
+    value.save = Mock()
+    value.backup_proof = Mock(return_value={})
+    value.unit_status = Mock(return_value={**UnitStatusTests.properties(), "MainPID": "117", "Job": "0"})
+    files = {
+        value.root / "bundle" / m.NGINX_MEMBER: (fragment, 0o444),
+        dropins / "90-helm-job-tolerations.yaml": (b"helm-job-tolerations: []\n", 0o600),
+        dropins / "99-max-pods.yaml": (b"kubelet-arg:\n  - max-pods=250\n", 0o644),
+        proc / "117" / "cmdline": (b"/usr/local/bin/rke2\0server\0", 0o444),
+        proc / "117" / "environ": (b"PATH=/usr/bin\0", 0o400),
+    }
+    for path, (data, mode) in files.items():
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with path.open("xb") as stream:
+            stream.write(data)
+        path.chmod(mode if os.name == "posix" else 0o600)
+    return value, root, dropins, proc
+
+
+class ProtectedReadTests(unittest.TestCase):
+    class SysctlStream(io.BytesIO):
+        def __init__(self, value, fail_after=None):
+            super().__init__(value)
+            self.requests = []
+            self.fail_after = fail_after
+
+        def fileno(self):
+            return 117
+
+        def read(self, size=-1):
+            self.requests.append(size)
+            if size < 0 or size > 4096 or (
+                    self.fail_after is not None and len(self.requests) > self.fail_after):
+                raise OSError(errno.ENOMEM, "simulated request-size/sysctl failure")
+            return super().read(size)
+
+    @contextmanager
+    def protected_stream(self, value, fail_after=None):
+        stream = self.SysctlStream(value, fail_after)
+        metadata = SimpleNamespace(st_dev=1, st_ino=117, st_size=0, st_mtime_ns=1, st_ctime_ns=1)
+        with patch.object(m, "checked", return_value=metadata) as checked, \
+                patch.object(m.os, "O_NOFOLLOW", 0x20000, create=True), \
+                patch.object(m.os, "open", return_value=117) as opened, \
+                patch.object(m.os, "fdopen", return_value=stream) as wrapped, \
+                patch.object(m.os, "fstat", return_value=metadata):
+            yield stream, checked, opened, wrapped
+
+    def test_actual_protected_read_bounds_syscalls_for_native_sized_zero_stat_sysctl(self):
+        data = b"00000000-0000-0000-0000-000000000000\n"
+        with self.protected_stream(data) as (stream, checked, opened, wrapped):
+            self.assertEqual(len(m.read(Path("synthetic-boot-id"))), 37)
+            self.assertEqual(stream.requests, [4096, 4096])
+            opened.assert_called_once_with(Path("synthetic-boot-id"), m.os.O_RDONLY | m.os.O_NOFOLLOW)
+            wrapped.assert_called_once_with(117, "rb", buffering=0)
+            self.assertEqual(checked.call_count, 2)
+
+    def test_actual_protected_read_keeps_total_limit_and_requires_eof_not_stat_size(self):
+        limit = 16 * 1024 * 1024
+        for size in (limit, limit + 1):
+            with self.subTest(size=size), self.protected_stream(b"x" * size) as (stream, _, _, _):
+                if size == limit:
+                    self.assertEqual(len(m.read(Path("synthetic-bounded-metadata"))), limit)
+                    self.assertEqual(stream.requests[-1], 1)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "exceeds its bounded size"):
+                        m.read(Path("synthetic-bounded-metadata"))
+                self.assertLessEqual(max(stream.requests), 4096)
+
+    def test_actual_protected_read_propagates_small_request_enomem_without_fallback(self):
+        with self.protected_stream(b"x" * 4097, fail_after=1) as (stream, checked, _, _):
+            with self.assertRaises(OSError) as error:
+                m.read(Path("synthetic-failing-metadata"))
+            self.assertEqual(error.exception.errno, errno.ENOMEM)
+            self.assertEqual(stream.requests, [4096, 4096])
+            self.assertEqual(checked.call_count, 1)
+
+
+class StartupReaderTests(unittest.TestCase):
+    def test_actual_typed_reader_requires_signature_complete_unique_structure(self):
+        record = [[str(m.RKE2_EXECUTABLE), [str(m.RKE2_EXECUTABLE), "server"], False] + [0] * 7]
+        with patch.object(m, "command", return_value=m.canonical({
+                "type": "a(sasbttttuii)", "data": record})):
+            self.assertEqual(m.typed_service_property("ExecStart", "a(sasbttttuii)"), record)
+        for data in (b'{"type":"as","data":[]}', b'{"type":"a(sasbttttuii)"}',
+                     b'{"type":"a(sasbttttuii)","data":[],"data":[]}',
+                     b'{"type":"a(sasbttttuii)","data":[],"extra":0}'):
+            with self.subTest(data=data), patch.object(m, "command", return_value=data), \
+                    self.assertRaises(RuntimeError):
+                m.typed_service_property("ExecStart", "a(sasbttttuii)")
+
+    def test_names_only_file_reader_accepts_native_shape_and_refuses_keys_before_values(self):
+        stream = io.BytesIO(b"PATH=/sbin\n")
+        self.assertEqual(len(stream.getvalue()), 11)
+        self.assertEqual(m.assignment_names(stream), ["PATH"])
+        for name in (b"RKE2_CONFIG_FILE", b"RKE2_DISABLE", b"RKE2_TOKEN", b"OTHER_PASSWORD"):
+            stream = io.BytesIO(name + b"=unread-sentinel\n")
+            with self.subTest(name=name), self.assertRaises(RuntimeError) as error:
+                m.assignment_names(stream)
+            self.assertEqual(stream.tell(), len(name) + 1)
+            self.assertNotIn("unread-sentinel", str(error.exception))
+        for data in (b"PATH", b"PATH=/sbin\\\nRKE2_DISABLE=hidden\n", b'PATH="/sbin"\n',
+                     b"PATH=x\0\n", b"PATH=x\nPATH=y\n", b"PATH =x\n"):
+            with self.subTest(data=data), self.assertRaises(RuntimeError):
+                m.assignment_names(io.BytesIO(data))
+
+    def test_manager_names_only_json_reader_guards_before_values_and_rejects_framing(self):
+        self.assertEqual(m.json_environment_names(io.BytesIO(
+            b'{"type":"as","data":["LANG=opaque","PATH=opaque\\\\path\\u0022"]}\n')),
+            {"LANG", "PATH"})
+        for name in (b"RKE2_CONFIG_FILE", b"RKE2_DISABLE", b"RKE2_TOKEN"):
+            prefix = b'{"type":"as","data":["' + name + b"="
+            stream = io.BytesIO(prefix + b'unread-sentinel"]}')
+            with self.subTest(name=name), self.assertRaises(RuntimeError):
+                m.json_environment_names(stream)
+            self.assertEqual(stream.tell(), len(prefix))
+        for data in (b'{"type":"a s","data":[]}', b'{"type":"as","data":["PATH"]}',
+                     b'{"type":"as","data":["PATH=x]', b'{"type":"as","data":[]}x',
+                     b'{"type":"as","data":["PATH=\\q"]}'):
+            with self.subTest(data=data), self.assertRaises(RuntimeError):
+                m.json_environment_names(io.BytesIO(data))
+
+    def test_native_start_reader_uses_numeric_bus_timestamp_not_human_systemctl_timestamp(self):
+        def reply(args):
+            if args[0] == "/usr/bin/systemctl":
+                return (b"ExecMainPID=303168\nExecMainStartTimestampMonotonic=1041016040916\n"
+                        b"InvocationID=0a7b38930c524cc7a38d124b1e33620d\n")
+            self.assertEqual(args[-1], "ExecMainStartTimestamp")
+            return b"t 1794013158421719\n"
+
+        with patch.object(m, "command", side_effect=reply):
+            value = m.service_start_status()
+            self.assertEqual(value["ExecMainStartTimestamp"], "1794013158421719")
+        with patch.object(m, "command", side_effect=[
+                b"ExecMainPID=303168\nExecMainPID=303168\nInvocationID=" + b"0" * 32 + b"\n"]), \
+                self.assertRaises(RuntimeError):
+            m.service_start_status()
+
+
+@contextmanager
+def startup_fixture(value, directory, proc):
+    """Only project-local files; systemd replies are explicitly simulated."""
+    executable, service = directory / "executable", directory / "units/rke2-server.service"
+    envfiles = (directory / "default-env", directory / "sysconfig-env", directory / "service-env")
+    manager, grub = directory / "manager", directory / "grub"
+    files = {executable: (b"isolated executable source\n", 0o755),
+             service: (b"isolated fixed service source\n", 0o644),
+             envfiles[2]: (b"PATH=/sbin\n", 0o644),
+             grub: (b"linux /boot/vmlinuz-7.0.0-44-generic root=isolated ro\n", 0o600),
+             proc / "sys/kernel/random/boot_id": ((m.OLD_BOOT + "\n").encode(), 0o444),
+             proc / "117/stat": (b"117 (rke2 server) " + b" ".join(
+                 [b"S"] + [b"0"] * 18 + [b"104101604", b"0"]) + b"\n", 0o444)}
+    for path, (data, mode) in files.items():
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.write_bytes(data)
+        path.chmod(mode if os.name == "posix" else 0o600)
+    manager.mkdir(mode=0o700)
+    cmdline = proc / "117/cmdline"
+    cmdline.chmod(0o600)
+    cmdline.write_bytes(str(executable).encode() + b"\0server\0")
+    cmdline.chmod(0o444 if os.name == "posix" else 0o600)
+    link = proc / "117/exe"
+    if os.name == "posix":
+        link.symlink_to(executable)
+    else:
+        link.write_bytes(b"explicitly simulated Windows process link\n")
+    value.unit_status.return_value["FragmentPath"] = str(service)
+    properties = {
+        "ExecStart": [ [str(executable), [str(executable), "server"], False] + [0] * 7 ],
+        "EnvironmentFiles": [[str(path), True] for path in envfiles],
+        "Environment": [], "PassEnvironment": [], "UnsetEnvironment": []}
+    start = {"ExecMainPID": "117", "ExecMainStartTimestampMonotonic": "1041016040916",
+             "ExecMainStartTimestamp": str(time.time_ns() // 1000 + 1000),
+             "InvocationID": "0a7b38930c524cc7a38d124b1e33620d"}
+    with ExitStack() as stack:
+        for name, item in (("RKE2_EXECUTABLE", executable), ("RKE2_SERVICE_FRAGMENT", service),
+                           ("RKE2_EXECUTABLE_SHA", m.sha(files[executable][0])),
+                           ("RKE2_SERVICE_FRAGMENT_SHA", m.sha(files[service][0])),
+                           ("RKE2_ENVIRONMENT_FILES", envfiles), ("SYSTEMD_ROOTS", (manager,)),
+                           ("SYSTEMD_UNIT_ROOTS", (service.parent,)), ("GRUB_CONFIG", grub)):
+            stack.enter_context(patch.object(m, name, item))
+        stack.enter_context(patch.object(m, "typed_service_property",
+                                       side_effect=lambda name, signature: copy.deepcopy(properties[name])))
+        stack.enter_context(patch.object(m, "service_start_status",
+                                       side_effect=lambda: copy.deepcopy(start)))
+        stack.enter_context(patch.object(m, "manager_environment_names", return_value={"LANG", "PATH"}))
+        if os.name != "posix":
+            stack.enter_context(patch.object(m.os, "sysconf", return_value=100, create=True))
+            stack.enter_context(patch.object(m.os, "O_NOFOLLOW", 0, create=True))
+        yield {"properties": properties, "start": start, "executable": executable,
+               "service": service, "envfiles": envfiles, "manager": manager, "grub": grub, "link": link,
+               "modes": {path.stat().st_ino: mode for path, (_, mode) in files.items()},
+               "paths": {path.stat().st_ino: path for path in files}}
+
+
+class ConfigurationTests(unittest.TestCase):
+    """Actual lifecycle methods with explicitly simulated ownership/publication on local fixtures."""
+
+    def setUp(self):
+        parent = Path.cwd() / ".validation-scratch"
+        parent.mkdir(mode=0o700, exist_ok=True)
+        self.directory = parent / ("controller-config-" + uuid.uuid4().hex)
+        self.directory.mkdir(mode=0o700)
+        self.value, self.root, self.dropins, self.proc = config_fixture(self.directory)
+        self.target = self.dropins / "90-disable-ingress-nginx.yaml"
+        self.stack = ExitStack()
+        for name, value in (("RKE2_CONFIG_ROOT", self.root), ("RKE2_CONFIG_DIR", self.dropins),
+                            ("NGINX_TARGET", self.target), ("PROC", self.proc)):
+            self.stack.enter_context(patch.object(m, name, value))
+        self.startup = self.stack.enter_context(startup_fixture(self.value, self.directory, self.proc))
+        original_metadata, original_lstat, original_stat = m.protected_metadata, os.lstat, os.stat
+        original_fstat = os.fstat
+
+        def metadata(meta):
+            result = original_metadata(meta)
+            result["uid"] = 0
+            if meta.st_ino in self.startup["modes"]:
+                result["mode"] = self.startup["modes"][meta.st_ino]
+            return result
+
+        def checked(path, mode, directory=False):
+            self.assertTrue(path.is_relative_to(self.directory), "No native ownership access")
+            meta = original_stat(path)
+            return SimpleNamespace(**{name: getattr(meta, name) for name in (
+                "st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns", "st_nlink")},
+                st_uid=0, st_mode=(stat.S_IFDIR if directory else stat.S_IFREG) | mode)
+
+        def lstat(path, *args, **kwargs):
+            meta = original_lstat(path, *args, **kwargs)
+            if Path(path) == self.startup["link"]:
+                return SimpleNamespace(st_mode=stat.S_IFLNK | 0o777, st_uid=0)
+            if meta.st_ino in self.startup["modes"]:
+                return checked(Path(path), self.startup["modes"][meta.st_ino])
+            return meta
+
+        def actual_stat(path, *args, **kwargs):
+            if kwargs.get("follow_symlinks") is False:
+                return lstat(path, *args)
+            return original_stat(self.startup["executable"] if Path(path) == self.startup["link"]
+                                 else path, *args, **kwargs)
+
+        self.stack.enter_context(patch.object(m, "checked", side_effect=checked))
+        self.stack.enter_context(patch.object(m, "protected_metadata", side_effect=metadata))
+        self.stack.enter_context(patch.object(m.os, "lstat", side_effect=lstat))
+        self.stack.enter_context(patch.object(m.os, "stat", side_effect=actual_stat))
+        self.stack.enter_context(patch.object(m.os, "readlink", return_value=str(self.startup["executable"])))
+        if os.name != "posix":
+            def fstat(fd):
+                meta = original_fstat(fd)
+                return original_stat(self.startup["paths"][meta.st_ino]) \
+                    if meta.st_ino in self.startup["paths"] else meta
+
+            self.stack.enter_context(patch.object(m.os, "fstat", side_effect=fstat))
+
+        def read(path, mode=0o444):
+            self.assertTrue(path.is_relative_to(self.directory), "Never read native config/proc paths")
+            return path.read_bytes()
+
+        def record(path, mode):
+            meta = path.stat()
+            data = read(path, mode)
+            return ({"dev": meta.st_dev, "ino": meta.st_ino, "size": meta.st_size,
+                     "mtime_ns": meta.st_mtime_ns, "ctime_ns": meta.st_ctime_ns,
+                     "mode": mode, "sha256": m.sha(data)}, m.config_yaml(data))
+
+        def publish(path, data, mode):
+            self.assertEqual(self.value.state["phase"], "ingress-config-publication-intent")
+            with path.open("xb") as stream:
+                stream.write(data)
+            meta = path.stat()
+            return {"dev": meta.st_dev, "ino": meta.st_ino, "sha256": m.sha(data)}
+
+        self.stack.enter_context(patch.object(m, "read", side_effect=read))
+        self.stack.enter_context(patch.object(m, "config_record", side_effect=record))
+        def names(path):
+            self.assertTrue(path.is_relative_to(self.directory))
+            with path.open("rb") as stream:
+                return m.environment_names(stream)
+
+        self.stack.enter_context(patch.object(m, "process_environment_names", side_effect=names))
+        self.stack.enter_context(patch.object(m, "config_directory", side_effect=lambda path: {
+            "dev": path.stat().st_dev, "ino": path.stat().st_ino, "mode": 0o700}))
+        self.stack.enter_context(patch.object(m, "exclusive", side_effect=publish))
+
+    def tearDown(self):
+        self.stack.close()
+        shutil.rmtree(self.directory)
+
+    def publish(self):
+        m.Lifecycle.publish_nginx_config(self.value)
+
+    def test_actual_publication_preserves_dropin_only_layout_and_requires_fresh_recovery(self):
+        before = m.Lifecycle.nginx_config_inventory(self.value)
+        self.value.backup_proof.side_effect = RuntimeError("changed encrypted recovery")
+        with self.assertRaises(RuntimeError):
+            self.publish()
+        self.assertFalse(self.target.exists())
+        self.assertNotIn("nginx", self.value.state)
+        self.value.backup_proof.side_effect = None
+        self.publish()
+        proof = m.Lifecycle.nginx_configuration_proof(self.value)
+        self.assertEqual(proof["configuration"]["disabled"], [m.NGINX])
+        self.assertEqual({key: value for key, value in proof["configuration"]["files"].items()
+                          if key != self.target.name}, before["files"])
+        self.assertFalse((self.root / "config.yaml").exists())
+        self.assertEqual(self.target.read_bytes(), (REPO / m.NGINX_MEMBER).read_bytes().replace(b"\r\n", b"\n"))
+        self.assertEqual(self.value.state["nginx"]["phase"], "published")
+
+    def test_actual_publication_rejects_foreign_target_main_file_and_unknown_dropin(self):
+        for path in (self.target, self.root / "config.yaml", self.dropins / "100-foreign.yaml"):
+            path.write_bytes(b"disable+:\n  - rke2-ingress-nginx\n")
+            before = path.stat().st_ino
+            with self.subTest(path=path.name), self.assertRaises(RuntimeError):
+                self.publish()
+            self.assertEqual(path.stat().st_ino, before)
+            self.assertNotIn("nginx", self.value.state)
+            path.unlink()
+
+    def test_actual_uncertain_publication_retains_intent_and_never_replays(self):
+        def uncertain(path, data, mode):
+            path.write_bytes(b"incomplete\n")
+            raise OSError("simulated fsync failure")
+
+        with patch.object(m, "exclusive", side_effect=uncertain), self.assertRaises(OSError):
+            self.publish()
+        self.assertEqual(self.value.state["phase"], "ingress-config-publication-intent")
+        self.assertNotIn("publication", self.value.state["nginx"])
+        inode = self.target.stat().st_ino
+        with self.assertRaises(RuntimeError):
+            self.publish()
+        self.assertEqual(self.target.stat().st_ino, inode)
+        self.assertEqual(self.target.read_bytes(), b"incomplete\n")
+
+    def test_actual_precedence_rejects_later_replacement_and_ambiguous_yaml(self):
+        self.publish()
+        (self.dropins / "99-max-pods.yaml").write_bytes(b"disable: []\n")
+        with self.assertRaisesRegex(RuntimeError, "Later replacing disable"):
+            m.Lifecycle.nginx_config_inventory(self.value, owned=True)
+        for data in (b"disable+: []\ndisable+: []\n", b"disable+: &a []\nother: *a\n",
+                     b"disable+: scalar\n", b"disable: []\ndisable+: []\n"):
+            (self.dropins / "99-max-pods.yaml").write_bytes(data)
+            with self.subTest(data=data), self.assertRaises(RuntimeError):
+                m.Lifecycle.nginx_config_inventory(self.value, owned=True)
+
+    def test_actual_proof_rejects_same_bytes_rewrites_of_owned_and_unrelated_config(self):
+        self.publish()
+        for path in (self.target, self.dropins / "90-helm-job-tolerations.yaml"):
+            original = path.read_bytes()
+            path.write_bytes(original)
+            with self.subTest(path=path.name), self.assertRaises(RuntimeError):
+                m.Lifecycle.nginx_configuration_proof(self.value)
+
+    def test_actual_process_reader_rejects_cli_and_environment_overrides_without_values(self):
+        argv, environment = self.proc / "117" / "cmdline", self.proc / "117" / "environ"
+        safe_argv, safe_env = argv.read_bytes(), environment.read_bytes()
+        proof = m.Lifecycle.nginx_execution_binding(self.value)
+        self.assertTrue(proof["future_startup"]["definition"]["default_exec_start_pair"])
+        self.assertIs(proof["original_argv_verified"], False)
+        for option in (b"--config=/not-allowed", b"-c/not-allowed", b"--disable=not-allowed",
+                       b"--config", b"-c", b"--disable"):
+            argv.write_bytes(safe_argv + option + b"\0")
+            with self.subTest(option=option), self.assertRaises(RuntimeError) as error:
+                m.Lifecycle.nginx_execution_binding(self.value)
+            self.assertNotIn("not-allowed", str(error.exception))
+        argv.write_bytes(safe_argv)
+        for name in (b"RKE2_CONFIG_FILE", b"RKE2_DISABLE"):
+            environment.write_bytes(safe_env + name + b"=/not-allowed\0")
+            with self.subTest(name=name), self.assertRaises(RuntimeError) as error:
+                m.Lifecycle.nginx_execution_binding(self.value)
+            self.assertNotIn("not-allowed", str(error.exception))
+        environment.write_bytes(b"")
+        self.assertTrue(m.Lifecycle.nginx_execution_binding(self.value)["observed_process"][
+            "environment_override_and_credential_names_absent"])
+        stream = io.BytesIO(b"RKE2_TOKEN=unread-sentinel\0")
+        with self.assertRaises(RuntimeError):
+            m.environment_names(stream)
+        self.assertEqual(stream.tell(), len(b"RKE2_TOKEN="))
+
+    def test_actual_native_single_title_zero_execution_record_is_only_future_startup_proof(self):
+        path = self.proc / "117/cmdline"
+        path.write_bytes(str(self.startup["executable"]).encode() + b" server\0")
+        original = copy.deepcopy(self.value.state)
+        proof = m.Lifecycle.nginx_execution_binding(self.value)
+        self.assertEqual(proof["receipt_scope"], "planned-startup-and-default-configuration")
+        self.assertIs(proof["original_argv_verified"], False)
+        self.assertEqual(proof["observed_process"]["representation"], "rewritten-title")
+        self.assertEqual(proof["observed_process"]["start_ticks"], 104101604)
+        self.assertEqual(self.startup["properties"]["ExecStart"][0][3:], [0] * 7)
+        self.assertEqual(self.value.state, original)
+        self.startup["properties"]["ExecStart"][0][1].append("--config=unread-sentinel")
+        with self.assertRaises(RuntimeError) as error:
+            m.Lifecycle.nginx_execution_binding(self.value)
+        self.assertNotIn("unread-sentinel", str(error.exception))
+
+    def test_actual_future_definition_refuses_wrappers_extra_args_and_environment_routes(self):
+        saved = copy.deepcopy(self.startup["properties"])
+        variants = []
+        for change in (
+                lambda row: row.__setitem__(0, "/bin/sh"),
+                lambda row: row[1].append("--disable=unread-sentinel"),
+                lambda row: row.__setitem__(2, True),
+                lambda row: row.__setitem__(7, "0"),
+                lambda row: row.pop()):
+            item = copy.deepcopy(saved)
+            change(item["ExecStart"][0])
+            variants.append(item)
+        for name in ("Environment", "PassEnvironment", "UnsetEnvironment"):
+            item = copy.deepcopy(saved)
+            item[name] = ["RKE2_DISABLE=unread-sentinel"]
+            variants.append(item)
+        item = copy.deepcopy(saved)
+        item["EnvironmentFiles"][0][1] = False
+        variants.append(item)
+        for index, item in enumerate(variants):
+            self.startup["properties"].clear()
+            self.startup["properties"].update(item)
+            with self.subTest(index=index), self.assertRaises(RuntimeError):
+                m.Lifecycle.nginx_execution_binding(self.value)
+
+    def test_actual_startup_and_service_drift_before_publication_never_writes_fragment(self):
+        native_binding = self.value.nginx_execution_binding
+        calls = 0
+
+        def drifting():
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                self.startup["envfiles"][2].write_bytes(b"PATH=/sbin\n")
+                meta = self.startup["envfiles"][2].stat()
+                os.utime(self.startup["envfiles"][2], ns=(meta.st_atime_ns, meta.st_mtime_ns + 1000000))
+            return native_binding()
+
+        self.value.nginx_execution_binding = drifting
+        with self.assertRaisesRegex(RuntimeError, "before exclusive publication"):
+            self.publish()
+        self.assertFalse(self.target.exists())
+        self.assertEqual(self.value.state["nginx"]["phase"], "publication-intent")
+
+    def test_actual_owned_startup_refuses_same_content_envfile_rewrite_without_value_digest(self):
+        self.publish()
+        record = self.value.state["nginx"]["execution_before"]["future_startup"]["sources"][
+            "environment_files"][str(self.startup["envfiles"][2])]
+        self.assertNotIn("sha256", record)
+        self.assertNotIn("names", record)
+        self.assertEqual(record["assignments"], 1)
+        self.assertEqual(record["key_lengths"], [4])
+        self.startup["envfiles"][2].write_bytes(b"PATH=/sbin\n")
+        meta = self.startup["envfiles"][2].stat()
+        os.utime(self.startup["envfiles"][2], ns=(meta.st_atime_ns, meta.st_mtime_ns + 1000000))
+        with self.assertRaisesRegex(RuntimeError, "never rebind"):
+            m.Lifecycle.nginx_configuration_proof(self.value)
+
+    def test_actual_future_sources_refuse_unit_shadow_global_defaults_and_kernel_injection(self):
+        shadow = self.directory / "shadow"
+        shadow.mkdir()
+        (shadow / "rke2-server.service").write_bytes(b"foreign\n")
+        with patch.object(m, "SYSTEMD_UNIT_ROOTS", (shadow, self.startup["service"].parent)), \
+                self.assertRaisesRegex(RuntimeError, "unit precedence"):
+            m.Lifecycle.nginx_execution_binding(self.value)
+        configuration = self.startup["manager"] / "system.conf"
+        configuration.write_bytes(b"[Manager]\nDefaultEnvironment=unread-sentinel\n")
+        self.startup["modes"][configuration.stat().st_ino] = 0o644
+        self.startup["paths"][configuration.stat().st_ino] = configuration
+        with self.assertRaisesRegex(RuntimeError, "DefaultEnvironment"):
+            m.Lifecycle.nginx_execution_binding(self.value)
+        configuration.unlink()
+        self.startup["grub"].write_bytes(b"linux /boot/vmlinuz-7.0.0-44-generic "
+                                        b"systemd.setenv=RKE2_DISABLE=unread-sentinel\n")
+        with self.assertRaisesRegex(RuntimeError, "kernel environment"):
+            m.Lifecycle.nginx_execution_binding(self.value)
+
+    def test_actual_process_identity_requires_pid_start_executable_and_idle_loaded_unit(self):
+        start = copy.deepcopy(self.startup["start"])
+        for field, value in (("ExecMainPID", "118"), ("ExecMainStartTimestampMonotonic", "1041016060916")):
+            self.startup["start"][field] = value
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                m.Lifecycle.nginx_execution_binding(self.value)
+            self.startup["start"].update(start)
+        changed = {**start, "InvocationID": "1" * 32}
+        with patch.object(m, "service_start_status", side_effect=(start, changed)), \
+                self.assertRaisesRegex(RuntimeError, "changed during inspection"):
+            m.Lifecycle.nginx_execution_binding(self.value)
+        with patch.object(m.os, "readlink", return_value="/not-the-executable"), \
+                self.assertRaisesRegex(RuntimeError, "Actual native executable"):
+            m.Lifecycle.nginx_execution_binding(self.value)
+        properties = copy.deepcopy(self.value.unit_status.return_value)
+        for field, value in (("Job", "123"), ("NeedDaemonReload", "yes"), ("DropInPaths", "/foreign")):
+            self.value.unit_status.return_value[field] = value
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                m.Lifecycle.nginx_execution_binding(self.value)
+            self.value.unit_status.return_value.update(properties)
+
+    def test_actual_tick_quantization_accepts_one_below_but_not_above_or_two_below(self):
+        path = self.proc / "117/stat"
+        original = path.read_bytes()
+        expected = int(self.startup["start"]["ExecMainStartTimestampMonotonic"]) * 100 // 1000000
+        self.assertEqual(expected, 104101604)
+        path.write_bytes(original.replace(b"104101604", str(expected - 1).encode()))
+        proof = m.Lifecycle.nginx_execution_binding(self.value)
+        self.assertEqual(proof["observed_process"]["start_ticks"], expected - 1)
+        self.assertEqual(proof["observed_process"]["start_monotonic_us"], 1041016040916)
+        for ticks in (expected + 1, expected - 2):
+            path.write_bytes(original.replace(b"104101604", str(ticks).encode()))
+            with self.subTest(ticks=ticks), self.assertRaisesRegex(RuntimeError, "start identity differs"):
+                m.Lifecycle.nginx_execution_binding(self.value)
+
+    def test_actual_metadata_observer_requires_chart_controller_and_active_pod_absence(self):
+        uid = "131bd160-7d63-4467-b0d0-9d6062d83902"
+        responses = {resource: "" for resource in
+                     ("helmcharts.helm.cattle.io", "daemonsets", "deployments", "pods")}
+        responses["pods"] = "kube-system\thelm-install-rke2-ingress-nginx-old\t" + uid + "\tSucceeded"
+        self.value.text_kube = Mock(side_effect=lambda *args: responses[args[1]])
+        self.assertFalse(m.Lifecycle.nginx_absence_status(self.value)["remaining"])
+        for resource in responses:
+            old = responses[resource]
+            responses[resource] = "kube-system\t" + m.NGINX + "-controller\t" + uid + "\tRunning"
+            with self.subTest(resource=resource):
+                self.assertTrue(m.Lifecycle.nginx_absence_status(self.value)["remaining"])
+            responses[resource] = old
+        for phase in ("Succeeded", "Failed"):
+            responses["pods"] = "kube-system\t" + m.NGINX + "-old\t" + uid + "\t" + phase
+            self.assertFalse(m.Lifecycle.nginx_absence_status(self.value)["remaining"])
+        self.assertTrue(all("go-template=" in call.args[-1] for call in self.value.text_kube.call_args_list))
+        responses["helmcharts.helm.cattle.io"] = "incomplete"
+        with self.assertRaises(RuntimeError):
+            m.Lifecycle.nginx_absence_status(self.value)
+
+    def test_actual_postboot_pending_uninstall_blocks_canary_and_completion_without_mutation(self):
+        self.publish()
+        self.value.state.update(phase="reboot-intent", host_packages_complete=True)
+        self.value.wait_postboot_api = Mock()
+        self.value.identity = Mock(return_value=NEW_BOOT)
+        self.value.headless_audit = Mock()
+        self.value.nginx_absence_status = Mock(return_value={"remaining": [{"resource": "daemonsets"}]})
+        self.value.canary = Mock()
+        with patch.object(m.time, "monotonic", side_effect=(0, 301)), \
+                patch.object(m.Path, "exists", return_value=False), \
+                patch.object(m, "command") as command, self.assertRaisesRegex(RuntimeError, "uninstall still pending"):
+            m.Lifecycle.postboot(self.value)
+        self.value.canary.assert_not_called()
+        command.assert_not_called()
+        self.assertFalse(self.value.state["completed"])
+        self.assertEqual(self.value.state["phase"], "reboot-intent")
 
 
 class PreservedStorageObserverTests(unittest.TestCase):
@@ -828,6 +1514,22 @@ class PreservedStorageObserverTests(unittest.TestCase):
 
 
 @unittest.skipUnless(os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() == 0,
+                     "Actual Linux-root systemd observation required; no native status mocks")
+class NativeSystemdObservationTests(unittest.TestCase):
+    def test_existing_ssh_empty_job_is_read_only_and_needs_no_lifecycle_construction(self):
+        raw = subprocess.run(["/usr/bin/systemctl", "show", "ssh.service", "-p", "Job"],
+                             capture_output=True, timeout=60)
+        self.assertEqual(raw.returncode, 0, "Actual systemd/ssh.service observation unavailable")
+        self.assertEqual(raw.stdout, b"Job=\n", "Existing ssh.service has no genuine empty native Job")
+        observed = m.Lifecycle.unit_status(None, "ssh.service")
+        self.assertEqual(observed["LoadState"], "loaded")
+        self.assertEqual(observed["Job"], "0")
+        timer = m.Lifecycle.unit_status(None, "systemd-tmpfiles-clean.timer")
+        self.assertEqual(timer["LoadState"], "loaded")
+        self.assertNotIn("MainPID", timer)
+
+
+@unittest.skipUnless(os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() == 0,
                      "Actual isolated Linux-root ownership/inode/fsync acceptance required; no permission mocks")
 class NativeFilesystemTests(unittest.TestCase):
     def setUp(self):
@@ -885,6 +1587,54 @@ class NativeFilesystemTests(unittest.TestCase):
         self.assertEqual(value["ino"], path.stat().st_ino)
         with self.assertRaises(FileExistsError):
             m.exclusive(path, b"inert\n", 0o644)
+
+    def test_actual_nginx_config_publication_preserves_original_protected_files(self):
+        value, root, dropins, proc = config_fixture(self.directory)
+        with patch.object(m, "RKE2_CONFIG_ROOT", root), patch.object(m, "RKE2_CONFIG_DIR", dropins), \
+                patch.object(m, "NGINX_TARGET", dropins / "90-disable-ingress-nginx.yaml"), \
+                patch.object(m, "PROC", proc), startup_fixture(value, self.directory, proc):
+            before = value.nginx_config_inventory()
+            value.publish_nginx_config()
+            proof = value.nginx_configuration_proof()
+            self.assertEqual(proof["configuration"]["disabled"], [m.NGINX])
+            self.assertEqual({key: record for key, record in proof["configuration"]["files"].items()
+                              if key in m.EXISTING_CONFIG}, before["files"])
+            self.assertEqual(stat.S_IMODE(m.NGINX_TARGET.stat().st_mode), 0o600)
+            self.assertFalse((root / "config.yaml").exists())
+
+    def test_actual_nginx_config_foreign_target_and_late_replacement_are_refused(self):
+        value, root, dropins, proc = config_fixture(self.directory)
+        target = dropins / "90-disable-ingress-nginx.yaml"
+        with patch.object(m, "RKE2_CONFIG_ROOT", root), patch.object(m, "RKE2_CONFIG_DIR", dropins), \
+                patch.object(m, "NGINX_TARGET", target), patch.object(m, "PROC", proc), \
+                startup_fixture(value, self.directory, proc):
+            m.exclusive(target, value.nginx_fragment(), 0o600)
+            inode = target.stat().st_ino
+            with self.assertRaises(RuntimeError):
+                value.publish_nginx_config()
+            self.assertEqual(target.stat().st_ino, inode)
+            target.unlink()
+            value.publish_nginx_config()
+            path = dropins / "99-max-pods.yaml"
+            path.write_bytes(b"disable: []\n")
+            with self.assertRaisesRegex(RuntimeError, "Later replacing disable"):
+                value.nginx_configuration_proof()
+
+    def test_actual_native_startup_metadata_refuses_envfile_rewrite_and_symlink(self):
+        value, root, dropins, proc = config_fixture(self.directory)
+        with patch.object(m, "RKE2_CONFIG_ROOT", root), patch.object(m, "RKE2_CONFIG_DIR", dropins), \
+                patch.object(m, "NGINX_TARGET", dropins / "90-disable-ingress-nginx.yaml"), \
+                patch.object(m, "PROC", proc), startup_fixture(value, self.directory, proc) as inputs:
+            value.publish_nginx_config()
+            path = inputs["envfiles"][2]
+            meta = path.stat()
+            os.utime(path, ns=(meta.st_atime_ns, meta.st_mtime_ns + 1000000))
+            with self.assertRaisesRegex(RuntimeError, "never rebind"):
+                value.nginx_configuration_proof()
+            path.unlink()
+            path.symlink_to(inputs["service"])
+            with self.assertRaisesRegex(RuntimeError, "ownership/type/mode changed"):
+                m.assignment_file(path)
 
     def test_symlink_hardlink_and_nonprivate_state_are_refused(self):
         original = self.directory / "original"

@@ -26,6 +26,7 @@ def fixture_sources():
         "nodes": [{"name": b.NODE, "ssh": "rishik@192.168.1.10", "role": "server"}],
     }) + b"\n"
     files["apps/_shared/http-addon-owned/source.json"] = b'{"revision":"isolated-fixture"}\n'
+    files["node-config/rke2/90-disable-ingress-nginx.yaml"] = b"disable+:\n  - rke2-ingress-nginx\n"
     return files
 
 
@@ -88,7 +89,17 @@ class SourcePackageGuards(unittest.TestCase):
         self.assertEqual(files, self.files)
         self.assertEqual(set(manifest["source_hashes"]), set(b.SOURCE_FILES))
         self.assertEqual(manifest["installed_hashes"]["host.py"], b.HOST_SHA)
-        self.assertEqual(len(manifest["installed_hashes"]), 21)
+        self.assertEqual(len(manifest["installed_hashes"]), 22)
+
+    def test_only_reviewed_additive_nginx_fragment_is_packaged(self):
+        name = "node-config/rke2/90-disable-ingress-nginx.yaml"
+        value = b"# approved host configuration\r\ndisable+:\r\n  - rke2-ingress-nginx\r\n"
+        self.assertEqual(b.source_bytes(name, value), value.replace(b"\r\n", b"\n"))
+        for value in (b"disable:\n  - rke2-ingress-nginx\n",
+                      b"disable+:\n  - rke2-coredns\n",
+                      b"disable+:\n  - rke2-ingress-nginx\nnode-label: []\n"):
+            with self.subTest(value=value), self.assertRaisesRegex(RuntimeError, "reviewed additive"):
+                b.source_bytes(name, value)
 
     def test_staged_digest_mismatch_is_rejected_before_archive_parsing(self):
         with patch.object(b.tarfile, "open", side_effect=AssertionError("must not parse")):

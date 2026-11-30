@@ -1547,7 +1547,8 @@ must pass genuine controller/worker gates before any future deployment.
 ## Dedicated guarded controller lifecycle (held source only)
 
 `controller-maintenance.py` is the separate controller-only OS/headless/reboot
-executor for scope `87b8f32c4034445ca93c8bf3b97069cc`. It does not remove the
+executor for unissued successor scope `827d37baf8b54f73a6ca2fdaf3045f06`.
+It does not remove the
 ordinary runner's controller-selector rejection. Its only target is
 `rishik-controller`: Ubuntu 26.04, installed kernel `7.0.0-44-generic`,
 headless `multi-user.target`, and the first actual new physical boot after
@@ -1560,6 +1561,17 @@ both exact historical copies, cleared `salvageRequested=false`, detached
 engines and absent consumers must remain valid. Missing/replaced/extra copies
 fail closed. The ordinary legacy one-copy/salvage observer remains unchanged.
 
+The parent reports 391 native cases accepted for the prior final-v4 source
+and an **inert** installation of scope `87b8f32c4034445ca93c8bf3b97069cc`.
+That immutable installation was never lifecycle-constructed or registered:
+no `state.json`, owned unit, cluster lock, snapshot or host work was created.
+It is not overwritten or replayed to correct the reader. The successor
+source requires its own fresh acceptance and integration within the same
+controller-only authorization. It also incorporates the user's earlier
+explicit approval to persistently disable bundled `rke2-ingress-nginx` at
+this planned reboot, not another restart. There is no worker OS or RKE2
+version extension.
+
 **This is source implementation, not deployment or maintenance acceptance.**
 Windows tests simulate the contract/API/state transitions; they do not prove
 Linux ownership/systemd, server admission, a real snapshot/GPG/CIFS exchange,
@@ -1571,7 +1583,7 @@ commit, push, or PR is performed by source validation.
 
 ### Installed source and immutable contract
 
-`controller-maintenance-bootstrap.py` packages only the fixed 18 Python/JSON
+`controller-maintenance-bootstrap.py` packages only the fixed 19 Python/JSON/YAML
 source members, canonical UTF-8 LF, with an embedded source manifest. It does
 not archive the repository, app data, credentials, Secrets, SealedSecrets,
 kubeconfigs or issued journals. Its source-only `manifest`, `package` and
@@ -1582,7 +1594,7 @@ it does not run it. Native `install` is exclusive and inert: it installs
 under private root0700:
 
 ```text
-/var/lib/node-maintenance-controller/87b8f32c4034445ca93c8bf3b97069cc
+/var/lib/node-maintenance-controller/827d37baf8b54f73a6ca2fdaf3045f06
 ```
 
 All source/contract files are root0444. The installer records exact source
@@ -1600,9 +1612,11 @@ The immutable `contract.json` has exactly these required keys (only
   `expected_kernel`, and `cluster_uid`.
 - `node_bindings`: all three names mapped to `{uid, boot_id, source_version}`;
   optional `kernel` must match the original binding.
-- `source_hashes`: exactly 21 installed relative names: the three aliases
-  plus `bundle/<member>` for all 18 fixed members. Aliases must match their
+- `source_hashes`: exactly 22 installed relative names: the three aliases
+  plus `bundle/<member>` for all 19 fixed members. Aliases must match their
   bundled source, and `host.py` stays at immutable host133.
+  The only new member is `node-config/rke2/90-disable-ingress-nginx.yaml`,
+  containing the approved `disable+: [rke2-ingress-nginx]` addition.
 - `plan`: the **complete** ordinary read-only
   `build_plan(..., action="os", controller_only=True)` result, including
   full fleet bindings, source/package/client/cluster/quarantine checks and
@@ -1687,7 +1701,73 @@ The required ordering is:
    are freshly rechecked before subsequent host work. Identical-byte
    replacement is not adoption. No raw off-node snapshot/token export or
    automatic restore is permitted.
-4. `execute`: fresh ownership-proven drain gate. If every active controller
+4. `execute`: after freshly re-verifying the encrypted recovery, publish
+   **only** the source-bound NGINX fragment as a root0600 exclusive,
+   fsynced `/etc/rancher/rke2/config.yaml.d/90-disable-ingress-nginx.yaml`.
+   A durable publication intent precedes creation; the exact created inode,
+   digest and complete configuration binding precede continuing. Unknown
+   preexisting targets, partial publication and identical-byte replacements
+   are not adopted or replayed. The primary `config.yaml` must remain absent.
+   Both existing `90-helm-job-tolerations.yaml` (0600) and `99-max-pods.yaml`
+   (0644) are freshly source/inode/metadata-bound and remain byte-for-byte
+   unchanged; no unrelated configuration is written.
+
+   Default alphabetical YAML precedence is inspected with strict native
+   PyYAML, preserving the `disable+` addition. A later replacing `disable`,
+   unknown dropin, alternate config-location key, alias/tag, duplicate key,
+   malformed disable value or source/layout change fails closed. Root-owned
+   configuration directories must already be protected; none is created or
+   permission-normalized. The native startup binding checks the **planned
+   default startup**, not reconstructed historical argv. Typed systemd
+   `ExecStart` must be exactly one ten-field `a(sasbttttuii)` record with
+   `/usr/local/bin/rke2`, the exact two-element default executable/server
+   argv, and `ignore_errors=false`. Its execution timestamps/PID may
+   genuinely all be zero; they are never replaced with the current PID or
+   called proof of original arguments. Only the canonical process form or
+   exact known rewritten server title is supported, and neither substitutes
+   for the independent startup definition/source checks.
+
+   The currently loaded active/idle unit must have no reload need/drop-ins,
+   the exact native fragment, and the three known optional environment-file
+   routes with empty inline/PassEnvironment/UnsetEnvironment. On-disk unit
+   shadows and nonempty exact/prefix/global service drop-ins fail closed.
+   The native fragment and executable are SHA-pinned from the independently
+   supplied read-only controller metadata; source/inode/size/mtime/ctime
+   bindings exclude atime. Actual executable/PID/ExecMainPID, invocation,
+   proc start ticks, monotonic start time and boot identity must be stable.
+   Proc ticks may equal the floored systemd monotonic start timestamp or
+   exactly one tick below it, accounting only for the fork/timestamp
+   quantization boundary. Above-floor or two-ticks-below values fail; PID,
+   invocation, both timestamps, boot and executable/unit bindings remain exact.
+   Future startup file/executable bindings are captured before publication
+   and must remain unchanged at publication, final reboot intent and
+   postboot; a new boot/process identity is observed separately, not adopted
+   as a new source binding.
+
+   Environment keys are scanned without retaining values; credential-bearing
+   keys are refused before their values are read. Empty NUL records are
+   skipped only at an empty key boundary; every subsequent nonempty record
+   still undergoes the same override/credential, key-length, delimiter and
+   total-byte guards. Padding is never a named variable or an early EOF.
+   The environment-file reader supports only canonical single-line unquoted
+   assignments and full-line comments; aliases, quoting, continuations,
+   duplicate keys and malformed records are unsupported hard failures.
+   Optional absence is bound; files use protected descriptor/stat checks.
+   Their values and digests are never retained: only file metadata,
+   assignment counts and key lengths enter the receipt. Manager environment
+   names are scanned from bounded typed JSON without accumulating values.
+   Active manager `DefaultEnvironment` configuration and next-entry
+   `systemd.setenv`/`rd.systemd.setenv` kernel overrides are unsupported.
+   Empty service PassEnvironment alone is not a proof that global defaults
+   cannot affect the next startup.
+
+   The receipt schema is `rke2-planned-startup-binding-v1`, its
+   `receipt_scope` is `planned-startup-and-default-configuration`, and
+   `original_argv_verified` is explicitly false. Only technical file/process
+   bindings are journaled, never raw argv/config/environment or credentials.
+   Changed future startup overrides cannot receive postboot acceptance.
+
+   Then perform the fresh ownership-proven drain gate. If every active controller
    Pod is a genuine Node-owned mirror or DaemonSet child, drain is **no-op**:
    preserve completed forensic Helm/debug Pods and issue no deletion just
    to obtain a drain receipt. Otherwise perform individual ordinary
@@ -1708,7 +1788,16 @@ The required ordering is:
    `reboot-intent`, then request the sole controller reboot once. An accepted
    request is **not** a newboot or completed maintenance receipt.
 6. `postboot`: bounded native API startup observation, actual new kernel44
-   boot/UID/runtime/Ready/headless proof, then exact server admission and
+   boot/UID/runtime/Ready/headless proof and the exact owned persistent
+   fragment/default effective disabled component. A bounded read-only
+   uninstall observation requires native bundled NGINX HelmChart,
+   DaemonSet/Deployment controllers and active controller Pods to be absent
+   before canary admission. Only metadata/Pod phases are queried, not chart
+   values or Secret payloads. Completed forensic Helm/controller Pods are
+   preserved. There is no manual chart deletion or additional RKE2 restart;
+   native RKE2 applies the fragment at the already planned reboot.
+   Full 37-controller/10-PDB, Traefik and HTTPS gates remain unchanged.
+   Then exact server admission and
    exclusive canary creation. The pinned postgres canary uses controller
    selector/cordon toleration, nonpreempting PriorityClass, read-only root,
    seccomp and AppArmor RuntimeDefault, no env/tokens/volumes/host namespaces,
@@ -1745,12 +1834,37 @@ manufacturing a new attempt. There is no automatic etcd restore, worker
 upgrade, RKE2 minor upgrade, controller uncordon, Kured resumption, Plex/NFS
 repair, confinement change or unrelated permission change.
 
+Protected reads use unbuffered descriptor reads of at most 4096 bytes per
+syscall, retaining the 16MiB total ceiling and an extra-byte/EOF check.
+This accommodates native proc-sysctl request-size limits even for a
+zero-stat-size, 37-byte boot ID. The parent genuinely demonstrated 128/4096
+byte requests succeeding and a 16MiB+1 request returning ENOMEM despite
+available memory; this is not a permission or memory-pressure waiver.
+Ownership, mode, link count, nofollow, inode, size/mtime/ctime guards remain
+unchanged. Short reads are not EOF; errors propagate without fallback or
+manufactured success. The regression uses only synthetic bytes/streams,
+never live boot IDs, environment or credentials.
+
+Native `unit_status` requires complete, uniquely keyed systemd properties.
+Common properties are mandatory for every unit; service PID/cgroup
+properties are additionally mandatory for `.service` consumers, never
+invented for historical timers or headless sockets.
+Only an explicitly present, exactly empty `Job=` becomes `"0"`; missing
+properties, duplicate records, malformed IDs and whitespace are rejected
+without trimming or defaults. Canonical queued IDs remain nonzero. Source/
+inode/fragment/drop-in/reload identity checks remain separate. Registration,
+preboot, masked-headless and terminal retirement gates still require their
+existing exact idle/PID conditions. The postboot current-process branch is
+an ownership check for its running oneshot, not an idle-job waiver. Historical
+observer/host status implementations and all consumers remain unchanged.
+
 The independent Plex repair is not global indexed-media acceptance: the
 separate mode000/ambiguous indexed parts remain outside this controller scope.
 
-Local Windows validation of the dedicated lifecycle is **49 cases,
-41 passed, 8 skipped**: one actual POSIX shell-signal case and seven actual
-isolated Linux-root ownership/inode/flock/fsync cases. No permission mocks
+Local Windows validation of the dedicated lifecycle is **83 cases,
+71 passed, 12 skipped**: one actual POSIX shell-signal case, ten actual
+isolated Linux-root ownership/inode/flock/fsync cases and one genuine
+Linux-root systemd observation. No permission mocks
 substitute for those skips. The unchanged ordinary aggregate remains
 **301 cases, 285 passed, 16 native skips**, including the ordinary
 controller-apply fence. Run the focused lifecycle, bootstrap, encrypted
@@ -1759,3 +1873,48 @@ source surface with project-local scratch before producing a native acceptance
 receipt. Copy-protocol source tests are not live GPG/snapshot or restore
 acceptance. The parent controller-only integration/native-acceptance task
 therefore remains held even when this local source implementation passes.
+
+The new `NativeSystemdObservationTests` case makes only bounded native
+`systemctl show ssh.service` reads: it proves the existing loaded SSH unit
+emits a genuine empty Job and the actual reader normalizes it. It also reads
+the existing `systemd-tmpfiles-clean.timer` without fabricating service PIDs. It invokes
+`Lifecycle.unit_status(None, ...)`, never the constructor or lifecycle CLI.
+It creates no files or units and performs no source installation, API, GPG,
+snapshot, profile or host mutation. It requires genuine Linux root with an
+operational systemd manager and existing loaded SSH/cleanup-timer units; an offline
+image or unavailable manager is not zero-skip acceptance. Do not fake the
+platform/UID or native output. Other native fixtures remain project-local
+isolated filesystem tests, not paths in either installed controller scope.
+The parent handles the fresh successor acceptance; the prior 391-case
+receipt does not cover this new source.
+
+The three NGINX/startup filesystem acceptance cases use only project-local synthetic
+config/source/proc paths and real protected file publication. Their recovery
+and typed service/manager observations are explicit fixtures, not live GPG or
+systemd/API calls. Native POSIX file ownership, inode, symlink and bytewise
+environment-file checks are not mocked. Other configuration tests similarly simulate ownership and publication
+on local fixtures. Only the separate SSH Job observation reaches the actual
+systemd manager. Based on the parent's subsequent 408-case acceptance,
+the earlier environment-only updated aggregate was 411 cases. Its genuinely
+accepted source fixture failed the real argv-format preinstall gate and
+remains unchanged historical evidence. The current planned-startup source
+aggregate is expected to be **426 cases** (fifteen additional focused cases,
+including the one-tick quantization and protected-read-size regressions).
+The prior v4 source fixture failed the genuine early boot-ID read gate;
+its package/failure remain historical and no 423-case native suite ran.
+The prior v3
+422-case cohort/package remains an unchanged, unissued source-test artifact;
+this is not a claim of a new native acceptance receipt.
+
+The parent caught the environment framing issue with exact read-only
+preinstall methods before any successor installation or host work. Its
+metadata-only observation was 373 bytes, 26 terminated records, 17 empty
+records, no nonempty record missing `=`, maximum key length 21 and no
+unterminated record. No native names or values were disclosed. The new
+regression reproduces that framing with opaque synthetic values and retains
+the no-read-value credential/override guard after interspersed padding.
+The prior 408-case receipt and v1 package remain historical unissued test
+artifacts, not acceptance of this changed parser or a deployment of scope 827.
+
+RKE2's documented precedence is at
+<https://docs.rke2.io/install/configuration#multiple-config-files>.

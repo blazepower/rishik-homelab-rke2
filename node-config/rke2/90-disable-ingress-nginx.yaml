@@ -1,0 +1,4 @@
+# Host configuration for RKE2 servers, not a Kubernetes manifest.
+# Install under /etc/rancher/rke2/config.yaml.d/; apply at the planned restart.
+disable+:
+  - rke2-ingress-nginx

@@ -17,7 +17,7 @@ import subprocess
 import time
 
 
-SCOPE = "87b8f32c4034445ca93c8bf3b97069cc"
+SCOPE = "827d37baf8b54f73a6ca2fdaf3045f06"
 NODE = "rishik-controller"
 OLD_BOOT = "565fa086-99fe-45f7-9236-fc96a644625d"
 KERNEL = "7.0.0-44-generic"
@@ -32,6 +32,28 @@ RECOVERY_PREPARE_SHA = "927f0ca3fece91f70908f59266dbdfa1bbf111e88389dc553448551e
 K = ["/var/lib/rancher/rke2/bin/kubectl", "--kubeconfig",
      "/etc/rancher/rke2/rke2.yaml", "--request-timeout=30s"]
 TOKEN = Path("/var/lib/rancher/rke2/server/token")
+RKE2_CONFIG_ROOT = Path("/etc/rancher/rke2")
+RKE2_CONFIG_DIR = RKE2_CONFIG_ROOT / "config.yaml.d"
+PROC = Path("/proc")
+RKE2_EXECUTABLE = Path("/usr/local/bin/rke2")
+RKE2_EXECUTABLE_SHA = "298f240cee5678faacd6acfaabd000a1b8c60a2af388393e0e3bd21f25e46958"
+RKE2_SERVICE_FRAGMENT = Path("/usr/local/lib/systemd/system/rke2-server.service")
+RKE2_SERVICE_FRAGMENT_SHA = "30cb868bfbc40d69b3c3b7553493c50c17538f3a550c89ff2300d13bb66a61b1"
+GRUB_CONFIG = Path("/boot/grub/grub.cfg")
+RKE2_ENVIRONMENT_FILES = tuple(Path(name) for name in (
+    "/etc/default/rke2-server", "/etc/sysconfig/rke2-server",
+    "/usr/local/lib/systemd/system/rke2-server.env"))
+SYSTEMD_ROOTS = tuple(Path(name) for name in
+                     ("/etc/systemd", "/run/systemd", "/usr/local/lib/systemd", "/usr/lib/systemd"))
+SYSTEMD_UNIT_ROOTS = tuple(Path(name) for name in (
+    "/etc/systemd/system.control", "/run/systemd/system.control", "/run/systemd/transient",
+    "/run/systemd/generator.early", "/etc/systemd/system", "/etc/systemd/system.attached",
+    "/run/systemd/system", "/run/systemd/system.attached", "/run/systemd/generator",
+    "/usr/local/lib/systemd/system", "/usr/lib/systemd/system", "/run/systemd/generator.late"))
+NGINX = "rke2-ingress-nginx"
+NGINX_MEMBER = "node-config/rke2/90-disable-ingress-nginx.yaml"
+NGINX_TARGET = RKE2_CONFIG_DIR / "90-disable-ingress-nginx.yaml"
+EXISTING_CONFIG = {"90-helm-job-tolerations.yaml": 0o600, "99-max-pods.yaml": 0o644}
 ORIGINAL = Path("/var/lib/node-maintenance-worker1-cold/8d92fdbef1e84fc9ad74a6ec39dd076a")
 RESTORATION = Path("/var/lib/node-maintenance-worker1-guarded-recovery/8d92fdbef1e84fc9ad74a6ec39dd076a")
 PROBE = Path("/var/lib/node-maintenance-worker1-external-closure/8d92fdbef1e84fc9ad74a6ec39dd076a/probe.py")
@@ -63,7 +85,7 @@ BASE_MEMBERS = (
 MEMBERS = BASE_MEMBERS + tuple(".github/scripts/" + name for name in (
     "controller-maintenance.py", "test-controller-maintenance.py",
     "controller-encrypted-recovery.py", "test-controller-encrypted-recovery.py",
-    "controller-maintenance-bootstrap.py", "test-controller-maintenance-bootstrap.py"))
+    "controller-maintenance-bootstrap.py", "test-controller-maintenance-bootstrap.py")) + (NGINX_MEMBER,)
 SOURCE_NAMES = {"controller.py", "recovery.py", "host.py"} | {"bundle/" + p for p in MEMBERS}
 CONTRACT_FIELDS = {
     "schema", "scope_id", "node", "old_boot_id", "expected_kernel", "cluster_uid", "node_bindings",
@@ -114,15 +136,20 @@ def checked(path, mode, directory=False):
 def read(path, mode=0o444):
     before = checked(path, mode)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd, "rb") as stream:
+    with os.fdopen(fd, "rb", buffering=0) as stream:
         require(same_inode(before, os.fstat(stream.fileno())), "Protected read inode changed")
-        data = stream.read(16 * 1024 * 1024 + 1)
-        require(len(data) <= 16 * 1024 * 1024, "Protected metadata exceeds its bounded size")
+        data = bytearray()
+        while True:
+            block = stream.read(min(4096, 16 * 1024 * 1024 + 1 - len(data)))
+            if not block:
+                break
+            data.extend(block)
+            require(len(data) <= 16 * 1024 * 1024, "Protected metadata exceeds its bounded size")
         require(same_inode(before, checked(path, mode)), "Protected read path replaced")
         after = os.fstat(stream.fileno())
         require((before.st_size, before.st_mtime_ns, before.st_ctime_ns) ==
                 (after.st_size, after.st_mtime_ns, after.st_ctime_ns), "Protected read bytes changed")
-    return data
+    return bytes(data)
 
 
 def file_sha(path, mode):
@@ -168,6 +195,387 @@ def exclusive(path, data, mode):
     finally:
         os.close(directory_fd)
     return {"dev": created.st_dev, "ino": created.st_ino, "sha256": sha(data)}
+
+
+def config_yaml(data):
+    try:
+        import yaml
+    except ImportError:
+        raise RuntimeError("Native PyYAML is required for strict RKE2 precedence inspection") from None
+
+    class UniqueLoader(yaml.SafeLoader):
+        pass
+
+    def mapping(loader, node):
+        value = {}
+        for key, child in node.value:
+            require(key.tag == "tag:yaml.org,2002:str" and key.value not in value
+                    and key.value != "<<", "Ambiguous RKE2 configuration mapping")
+            require(key.value.rstrip("+") not in ("token", "agent-token"),
+                    "Credential configuration is outside this metadata-only reader")
+            value[key.value] = loader.construct_object(child, deep=True)
+        return value
+
+    UniqueLoader.add_constructor("tag:yaml.org,2002:map", mapping)
+    try:
+        require(not any(isinstance(token, (yaml.tokens.AliasToken, yaml.tokens.TagToken))
+                        for token in yaml.scan(data)), "Aliased/tagged RKE2 configuration is not accepted")
+        value = yaml.load(data, Loader=UniqueLoader)
+    except (yaml.YAMLError, ValueError, TypeError):
+        raise RuntimeError("Invalid RKE2 YAML; configuration contents withheld") from None
+    require(isinstance(value, dict), "RKE2 configuration must be a mapping")
+    return value
+
+
+def config_directory(path):
+    meta = path.lstat()
+    require(stat.S_ISDIR(meta.st_mode) and meta.st_uid == 0
+            and stat.S_IMODE(meta.st_mode) in (0o700, 0o750, 0o755),
+            "RKE2 configuration directory ownership/type/mode changed")
+    return {"dev": meta.st_dev, "ino": meta.st_ino, "mode": stat.S_IMODE(meta.st_mode)}
+
+
+def config_record(path, mode):
+    before = checked(path, mode)
+    data = read(path, mode)
+    value = config_yaml(data)
+    after = checked(path, mode)
+    fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
+    require(all(getattr(before, key) == getattr(after, key) for key in fields),
+            "RKE2 configuration changed during inspection")
+    return ({"dev": before.st_dev, "ino": before.st_ino, "size": before.st_size,
+             "mtime_ns": before.st_mtime_ns, "ctime_ns": before.st_ctime_ns,
+             "mode": mode, "sha256": sha(data)}, value)
+
+
+def environment_names(stream):
+    names, key, in_key, count = set(), bytearray(), True, 0
+    while byte := stream.read(1):
+        count += 1
+        require(count <= 1024 * 1024, "Native environment metadata exceeds its bound")
+        if in_key:
+            if byte == b"\0" and not key:
+                continue
+            if byte == b"=":
+                name = bytes(key)
+                require(re.fullmatch(rb"[A-Za-z_][A-Za-z0-9_]*", name),
+                        "Malformed native environment key")
+                require(name not in (b"RKE2_CONFIG_FILE", b"RKE2_DISABLE"),
+                        "RKE2 config/disable environment override; values withheld")
+                require(not re.search(rb"TOKEN|SECRET|PASSWORD|CREDENTIAL", name.upper()),
+                        "Credential environment is outside this metadata-only reader")
+                names.add(name)
+                key.clear()
+                in_key = False
+            else:
+                require(byte != b"\0" and len(key) < 256, "Incomplete native environment key")
+                key.extend(byte)
+        elif byte == b"\0":
+            in_key = True
+    require(in_key and not key, "Incomplete native environment metadata")
+    return names
+
+
+def process_environment_names(path):
+    before = checked(path, 0o400)
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
+        require(same_inode(before, os.fstat(stream.fileno())), "Native environment path changed")
+        result = environment_names(stream)
+        require(same_inode(before, checked(path, 0o400)), "Native environment process replaced")
+    return result
+
+
+def protected_metadata(meta):
+    return {"dev": meta.st_dev, "ino": meta.st_ino, "uid": meta.st_uid,
+            "mode": stat.S_IMODE(meta.st_mode), "size": meta.st_size,
+            "mtime_ns": meta.st_mtime_ns, "ctime_ns": meta.st_ctime_ns}
+
+
+def environment_key(name):
+    require(re.fullmatch(rb"[A-Za-z_][A-Za-z_0-9]{0,255}", name) is not None,
+            "Unsupported environment key framing")
+    require(name not in (b"RKE2_CONFIG_FILE", b"RKE2_DISABLE")
+            and not re.search(rb"TOKEN|SECRET|PASSWORD|CREDENTIAL", name.upper()),
+            "Environment override/credential name refused; values withheld")
+    return name.decode("ascii")
+
+
+def assignment_names(stream, manager=False):
+    names, key = set(), bytearray()
+    state, total = "key", 0
+    while True:
+        byte = stream.read(1)
+        if not byte:
+            break
+        total += 1
+        require(total <= 1024 * 1024, "Environment source exceeds its bounded size")
+        if byte == b"\n":
+            require(state != "key" or not key.strip(), "Incomplete environment assignment")
+            key.clear()
+            state = "key"
+        elif state == "comment":
+            continue
+        elif state == "value":
+            require(byte not in (b"\0", b"\\", b"'", b'"', b"\r")
+                    and (byte == b"\t" or byte[0] >= 32),
+                    "Unsupported environment value framing; values withheld")
+        elif not key.strip() and byte in (b"#", b";"):
+            state = "comment"
+        elif manager and not key.strip() and byte == b"[":
+            state = "comment"
+        elif byte == b"=":
+            name = bytes(key).strip() if manager else bytes(key)
+            if manager:
+                require(name != b"DefaultEnvironment", "Manager DefaultEnvironment is unsupported")
+                require(re.fullmatch(rb"[A-Za-z][A-Za-z0-9]{0,255}", name) is not None,
+                        "Unsupported manager configuration framing")
+            else:
+                decoded = environment_key(name)
+                require(decoded not in names, "Duplicate environment assignment is unsupported")
+                names.add(decoded)
+            key.clear()
+            state = "value"
+        else:
+            require(byte != b"\0" and len(key) < 256, "Incomplete environment assignment")
+            key.extend(byte)
+    require(state != "key" or not key.strip(), "Incomplete environment assignment")
+    return sorted(names)
+
+
+def assignment_file(path, manager=False):
+    if not os.path.lexists(path):
+        return None
+    before = checked(path, 0o644)
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
+        require(protected_metadata(before) == protected_metadata(os.fstat(stream.fileno())),
+                "Environment source replaced")
+        names = assignment_names(stream, manager)
+        require(protected_metadata(before) == protected_metadata(os.fstat(stream.fileno())),
+                "Environment source changed")
+    require(protected_metadata(before) == protected_metadata(checked(path, 0o644)),
+            "Environment source replaced")
+    return {**protected_metadata(before), "assignments": len(names),
+            "key_lengths": sorted(len(name) for name in names),
+            "override_and_credential_names_absent": True}
+
+
+def typed_service_property(name, signature):
+    def unique(pairs):
+        require(len(pairs) == len({key for key, _ in pairs}), "Duplicate typed systemd property")
+        return dict(pairs)
+
+    payload = command([
+        "/usr/bin/busctl", "--system", "--json=short", "get-property",
+        "org.freedesktop.systemd1", "/org/freedesktop/systemd1/unit/rke2_2dserver_2eservice",
+        "org.freedesktop.systemd1.Service", name])
+    require(len(payload) <= 1024 * 1024, "Typed systemd metadata exceeds its bounded size")
+    value = json.loads(payload, object_pairs_hook=unique)
+    require(isinstance(value, dict) and set(value) == {"type", "data"}
+            and value["type"] == signature, "Unsupported typed systemd property")
+    return value["data"]
+
+
+def json_environment_names(stream):
+    total = 0
+
+    def byte():
+        nonlocal total
+        value = stream.read(1)
+        total += len(value)
+        require(total <= 1024 * 1024, "Manager environment exceeds its bounded size")
+        return value
+
+    def nonspace():
+        value = byte()
+        while value in (b" ", b"\n", b"\t", b"\r"):
+            value = byte()
+        return value
+
+    def literal(expected):
+        require(nonspace() == expected[:1], "Unsupported manager environment JSON framing")
+        for wanted in expected[1:]:
+            require(byte() == bytes([wanted]), "Unsupported manager environment JSON framing")
+
+    for token in (b"{", b'"type"', b":", b'"as"', b",", b'"data"', b":", b"["):
+        literal(token)
+    names = set()
+    token = nonspace()
+    if token != b"]":
+        while True:
+            require(token == b'"', "Unsupported manager environment JSON framing")
+            key = bytearray()
+            value = byte()
+            while value != b"=":
+                require(value and value not in (b'"', b"\\") and len(key) < 256,
+                        "Unsupported manager environment key framing")
+                key.extend(value)
+                value = byte()
+            names.add(environment_key(bytes(key)))
+            while True:
+                value = byte()
+                require(value and value[0] >= 32, "Incomplete manager environment value framing")
+                if value == b'"':
+                    break
+                if value == b"\\":
+                    escaped = byte()
+                    require(escaped in (b'"', b"\\", b"/", b"b", b"f", b"n", b"r", b"t", b"u"),
+                            "Unsupported manager environment escape")
+                    if escaped == b"u":
+                        for _ in range(4):
+                            require(byte() in tuple(bytes([c]) for c in b"0123456789abcdefABCDEF"),
+                                    "Unsupported manager environment escape")
+            token = nonspace()
+            if token == b"]":
+                break
+            require(token == b",", "Unsupported manager environment JSON framing")
+            token = nonspace()
+    literal(b"}")
+    require(nonspace() == b"", "Unexpected manager environment JSON content")
+    return names
+
+
+def manager_environment_names():
+    process = subprocess.Popen([
+        "/usr/bin/busctl", "--system", "--timeout=30", "--json=short", "get-property",
+        "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager", "Environment"],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        names = json_environment_names(process.stdout)
+        require(process.wait(timeout=30) == 0, "Native manager environment observation failed")
+        return names
+    finally:
+        process.stdout.close()
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=30)
+
+
+def service_start_status():
+    keys = ("ExecMainPID", "ExecMainStartTimestampMonotonic", "InvocationID")
+    args = ["/usr/bin/systemctl", "show", "rke2-server.service"]
+    for key in keys:
+        args.extend(("-p", key))
+    records = command(args).decode().split("\n")
+    if records[-1] == "":
+        records.pop()
+    require(len(records) == len(keys) and all(record.count("=") == 1 for record in records),
+            "Incomplete native service start identity")
+    value = dict(record.split("=", 1) for record in records)
+    require(set(value) == set(keys) and all(re.fullmatch(r"[1-9][0-9]*", value[key])
+                                          for key in keys[:-1])
+            and re.fullmatch(r"[a-f0-9]{32}", value["InvocationID"]),
+            "Unsupported native service start identity")
+    require(value["InvocationID"] != "0" * 32, "Missing native invocation identity")
+    realtime = command([
+        "/usr/bin/busctl", "--system", "get-property", "org.freedesktop.systemd1",
+        "/org/freedesktop/systemd1/unit/rke2_2dserver_2eservice",
+        "org.freedesktop.systemd1.Service", "ExecMainStartTimestamp"]).decode().split()
+    require(len(realtime) == 2 and realtime[0] == "t"
+            and re.fullmatch(r"[1-9][0-9]*", realtime[1]),
+            "Unsupported native service start timestamp")
+    value["ExecMainStartTimestamp"] = realtime[1]
+    return value
+
+
+def future_startup_sources():
+    require(all(not os.path.lexists(root / "rke2-server.service")
+                for root in SYSTEMD_UNIT_ROOTS if root / "rke2-server.service" != RKE2_SERVICE_FRAGMENT),
+            "Unknown on-disk RKE2 unit precedence")
+    for root in SYSTEMD_UNIT_ROOTS:
+        if os.path.lexists(root):
+            config_directory(root)
+        for name in ("rke2-server.service.d", "rke2-.service.d", "service.d"):
+            path = root / name
+            if os.path.lexists(path):
+                config_directory(path)
+                require(not list(path.iterdir()), "Unsupported on-disk RKE2 drop-in precedence")
+    fragment = checked(RKE2_SERVICE_FRAGMENT, 0o644)
+    require(file_sha(RKE2_SERVICE_FRAGMENT, 0o644) == RKE2_SERVICE_FRAGMENT_SHA,
+            "Native RKE2 service source changed")
+    environment = {str(path): assignment_file(path) for path in RKE2_ENVIRONMENT_FILES}
+    manager = {}
+    for root in SYSTEMD_ROOTS:
+        path = root / "system.conf"
+        manager[str(path)] = assignment_file(path, manager=True)
+        directory = root / "system.conf.d"
+        entries = []
+        if os.path.lexists(directory):
+            config_directory(directory)
+            entries = sorted(directory.iterdir())
+            require(all(re.fullmatch(r"[A-Za-z0-9_.-]+\.conf", entry.name) for entry in entries),
+                    "Unknown manager configuration entry")
+        manager[str(directory)] = {entry.name: assignment_file(entry, manager=True) for entry in entries}
+    manager_environment_names()
+    mode = stat.S_IMODE(GRUB_CONFIG.lstat().st_mode)
+    require(mode in (0o600, 0o644), "Unsupported protected GRUB configuration mode")
+    grub = read(GRUB_CONFIG, mode).decode()
+    kernel = re.search(r"^\s*linux(?:efi)?\s+([^\n]+)", grub, re.MULTILINE)
+    require(kernel and not re.search(r"(?:^|\s)(?:rd\.)?systemd\.setenv=", kernel.group(1)),
+            "Unsupported next-boot kernel environment override")
+    return {"fragment": {**protected_metadata(fragment), "sha256": RKE2_SERVICE_FRAGMENT_SHA},
+            "environment_files": environment, "manager_configuration": manager,
+            "manager_override_names_absent": True, "kernel_environment_override_absent": True}
+
+
+def default_start_definition():
+    records = typed_service_property("ExecStart", "a(sasbttttuii)")
+    require(isinstance(records, list) and len(records) == 1 and isinstance(records[0], list)
+            and len(records[0]) == 10, "Unsupported native ExecStart shape")
+    record = records[0]
+    require(record[0] == str(RKE2_EXECUTABLE)
+            and record[1] == [str(RKE2_EXECUTABLE), "server"] and record[2] is False
+            and all(type(value) is int and value >= 0 for value in record[3:]),
+            "Next startup is not the exact default RKE2 command; values withheld")
+    require(typed_service_property("EnvironmentFiles", "a(sb)") ==
+            [[str(path), True] for path in RKE2_ENVIRONMENT_FILES],
+            "Unsupported next-start environment-file routing")
+    for name in ("Environment", "PassEnvironment", "UnsetEnvironment"):
+        require(typed_service_property(name, "as") == [],
+                "Unsupported next-start environment source; values withheld")
+    return {"default_exec_start_pair": True, "ignore_errors": False,
+            "environment_file_routing": "three-known-optional-files",
+            "inline_pass_unset_environment_empty": True}
+
+
+def process_start_ticks(pid):
+    value = read(PROC / pid / "stat").decode()
+    end = value.rfind(")")
+    require(end > 0 and value[:value.find("(")].strip() == pid,
+            "Incomplete native process start identity")
+    fields = value[end + 1:].split()
+    require(len(fields) >= 20 and re.fullmatch(r"[1-9][0-9]*", fields[19]),
+            "Incomplete native process start identity")
+    return int(fields[19])
+
+
+def observed_process_identity(pid, start):
+    require(start["ExecMainPID"] == pid, "Native service/process PID identity differs")
+    ticks = process_start_ticks(pid)
+    hz = os.sysconf("SC_CLK_TCK")
+    require(type(hz) is int and hz > 0, "Unsupported native process clock resolution")
+    expected = int(start["ExecMainStartTimestampMonotonic"]) * hz // 1000000
+    require(expected - 1 <= ticks <= expected,
+            "Native service/process start identity differs")
+    binary = checked(RKE2_EXECUTABLE, 0o755)
+    link = PROC / pid / "exe"
+    require(stat.S_ISLNK(link.lstat().st_mode) and link.lstat().st_uid == 0
+            and os.readlink(link) == str(RKE2_EXECUTABLE)
+            and protected_metadata(os.stat(link)) == protected_metadata(binary),
+            "Actual native executable differs from planned startup")
+    require(file_sha(RKE2_EXECUTABLE, 0o755) == RKE2_EXECUTABLE_SHA,
+            "Pinned native RKE2 executable changed")
+    require(max(binary.st_mtime_ns, binary.st_ctime_ns) <=
+            int(start["ExecMainStartTimestamp"]) * 1000,
+            "Native executable changed after invocation")
+    boot = read(PROC / "sys/kernel/random/boot_id").decode().strip()
+    require(re.fullmatch(r"[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}", boot),
+            "Incomplete native boot identity")
+    return {"pid": pid, "invocation_id": start["InvocationID"], "start_ticks": ticks,
+            "start_realtime_us": int(start["ExecMainStartTimestamp"]),
+            "start_monotonic_us": int(start["ExecMainStartTimestampMonotonic"]),
+            "executable": {**protected_metadata(binary), "sha256": RKE2_EXECUTABLE_SHA},
+            "boot_id": boot}
 
 
 def module(path, expected, name):
@@ -781,18 +1189,37 @@ class Lifecycle:
             require(not active
                     and set(self.state["drain"]["preserved_completed_uids"]).issubset(completed),
                     "Postboot controller evictables/forensic preservation changed")
-        return {"boot_id": boot, "historical": historical, "storage": counts, "native_workers": native}
+        nginx = self.nginx_configuration_proof() if "nginx" in self.state else None
+        if postboot:
+            require(nginx is not None, "Postboot requires the owned persistent NGINX fragment")
+            absence = self.nginx_absence_status()
+            require(not absence["remaining"], "Bundled NGINX chart/controller remains; no completion")
+            nginx["absence"] = absence
+        return {"boot_id": boot, "historical": historical, "storage": counts,
+                "native_workers": native, "nginx": nginx}
 
     def unit_status(self, name):
-        keys = ("LoadState", "ActiveState", "SubState", "UnitFileState", "MainPID", "ControlPID",
-                "Job", "FragmentPath", "DropInPaths", "ControlGroup", "NeedDaemonReload")
+        keys = ("LoadState", "ActiveState", "SubState", "UnitFileState",
+                "Job", "FragmentPath", "DropInPaths", "NeedDaemonReload")
+        if name.endswith(".service"):
+            keys += ("MainPID", "ControlPID", "ControlGroup")
         result = subprocess.run(["/usr/bin/systemctl", "show", name,
                                  *(a for k in keys for a in ("-p", k))],
                                 capture_output=True, timeout=60)
-        value = dict(line.split("=", 1) for line in result.stdout.decode().splitlines() if "=" in line)
+        lines = result.stdout.decode().split("\n")
+        if lines[-1] == "":
+            lines.pop()
+        require(all("=" in line for line in lines), "Malformed native systemd status")
+        pairs = [line.split("=", 1) for line in lines]
+        value = dict(pairs)
         require(result.returncode == 0 or result.returncode == 1 and value.get("LoadState") == "not-found",
                 "Native systemd observation failed; no fabricated unit status")
         require(set(keys) <= set(value), "Incomplete native systemd status")
+        require(len(pairs) == len(value), "Ambiguous native systemd status")
+        require(value["Job"] == "" or re.fullmatch(r"0|[1-9][0-9]*", value["Job"]) is not None,
+                "Malformed native systemd Job property")
+        if value["Job"] == "":
+            value["Job"] = "0"
         return value
 
     def unit_identity(self):
@@ -806,6 +1233,175 @@ class Lifecycle:
                 and value["DropInPaths"] == "" and value["NeedDaemonReload"] == "no",
                 "Unit has foreign fragment/dropins or stale manager binding")
         return value
+
+    def nginx_fragment(self):
+        data = read(self.root / "bundle" / NGINX_MEMBER)
+        require(sha(data) == self.contract["source_hashes"]["bundle/" + NGINX_MEMBER]
+                and config_yaml(data) == {"disable+": [NGINX]},
+                "Exact source-bound additive NGINX fragment required")
+        return data
+
+    def nginx_config_inventory(self, owned=False):
+        require(not os.path.lexists(RKE2_CONFIG_ROOT / "config.yaml"),
+                "Default dropin-only layout changed; never create/adopt primary config")
+        directories = [config_directory(path) for path in
+                       (RKE2_CONFIG_ROOT.parent, RKE2_CONFIG_ROOT, RKE2_CONFIG_DIR)]
+        paths = sorted(RKE2_CONFIG_DIR.glob("*.yaml"), key=lambda path: path.name)
+        expected = set(EXISTING_CONFIG) | ({NGINX_TARGET.name} if owned else set())
+        require({path.name for path in paths} == expected,
+                "Foreign/missing RKE2 dropin or preexisting NGINX target; never adopt")
+        records, disabled, saw_fragment = {}, [], False
+        for path in paths:
+            record, value = config_record(
+                path, 0o600 if path.name == NGINX_TARGET.name else EXISTING_CONFIG[path.name])
+            records[path.name] = record
+            require(all(re.fullmatch(r"[a-z][a-z0-9-]*\+?", key)
+                        and key.rstrip("+") not in ("config", "config-file", "config-dir") for key in value),
+                    "Noncanonical/config-location YAML key; default precedence cannot be proven")
+            require(not ("disable" in value and "disable+" in value),
+                    "Ambiguous replacing/additive disable keys")
+            for key in ("disable", "disable+"):
+                if key not in value:
+                    continue
+                names = value[key]
+                require(isinstance(names, list) and all(
+                    isinstance(name, str) and re.fullmatch(r"rke2-[a-z0-9-]+", name) for name in names),
+                    "RKE2 disable list must contain technical component names")
+                require(not (saw_fragment and key == "disable"),
+                        "Later replacing disable key defeats the additive fragment")
+                disabled = disabled + names if key.endswith("+") else list(names)
+            if path.name == NGINX_TARGET.name:
+                require(value == {"disable+": [NGINX]}, "Owned additive fragment changed")
+                saw_fragment = True
+        require(disabled == ([NGINX] if owned else []), "Effective disabled components differ from this scope")
+        require(paths == sorted(RKE2_CONFIG_DIR.glob("*.yaml"), key=lambda path: path.name)
+                and all(config_record(path, records[path.name]["mode"])[0] == records[path.name]
+                        for path in paths), "Configuration inventory changed during inspection")
+        require(directories == [config_directory(path) for path in
+                                (RKE2_CONFIG_ROOT.parent, RKE2_CONFIG_ROOT, RKE2_CONFIG_DIR)],
+                "Configuration directory replaced during precedence inspection")
+        return {"schema": "rke2-default-dropin-disable-v1", "main_absent": True,
+                "directories": directories, "files": records, "disabled": disabled}
+
+    def nginx_execution_binding(self):
+        before = self.unit_status("rke2-server.service")
+        require(before["LoadState"] == "loaded" and before["ActiveState"] == "active"
+                and before["MainPID"].isdigit() and int(before["MainPID"]) > 1
+                and before["ControlPID"] == "0" and before["NeedDaemonReload"] == "no"
+                and before["Job"] == "0" and before["FragmentPath"] == str(RKE2_SERVICE_FRAGMENT)
+                and before["DropInPaths"] == "",
+                "Stable native RKE2 server process/configuration required")
+        pid = before["MainPID"]
+        start = service_start_status()
+        definition = default_start_definition()
+        sources = future_startup_sources()
+        observed = observed_process_identity(pid, start)
+        argv_raw = read(PROC / pid / "cmdline", 0o444)
+        process_environment_names(PROC / pid / "environ")
+        require(argv_raw.endswith(b"\0"),
+                "Incomplete native process metadata")
+        argv = argv_raw[:-1].split(b"\0")
+        executable = str(RKE2_EXECUTABLE).encode()
+        canonical_argv = argv[:2] == [executable, b"server"] and not any(argv[2:])
+        rewritten_title = argv[0] in (executable + b" server", b"rke2 server") and not any(argv[1:])
+        require(canonical_argv or rewritten_title,
+                "Unsupported native process representation; argument values withheld")
+        require(default_start_definition() == definition and future_startup_sources() == sources
+                and service_start_status() == start
+                and observed_process_identity(pid, start) == observed,
+                "Native planned startup/process identity changed during inspection")
+        after = self.unit_status("rke2-server.service")
+        require(all(before[key] == after[key] for key in
+                    ("LoadState", "ActiveState", "MainPID", "ControlPID", "NeedDaemonReload",
+                     "Job", "FragmentPath", "DropInPaths")),
+                "Native RKE2 process changed during override inspection")
+        return {"schema": "rke2-planned-startup-binding-v1",
+                "receipt_scope": "planned-startup-and-default-configuration",
+                "original_argv_verified": False,
+                "future_startup": {"definition": definition, "sources": sources,
+                                   "executable": observed["executable"]},
+                "observed_process": {**observed,
+                                     "representation": "rewritten-title" if rewritten_title else "canonical",
+                                     "environment_override_and_credential_names_absent": True}}
+
+    def publish_nginx_config(self):
+        require(self.state["phase"] == "backup-verified" and "nginx" not in self.state,
+                "Only fresh protected execute may publish NGINX config; no replay/adoption")
+        self.backup_proof()
+        data = self.nginx_fragment()
+        before = self.nginx_config_inventory()
+        execution = self.nginx_execution_binding()
+        self.phase("ingress-config-publication-intent", nginx={
+            "phase": "publication-intent", "source_sha256": sha(data),
+            "before": before, "execution_before": execution})
+        require(self.nginx_config_inventory() == before, "Configuration changed before exclusive publication")
+        require(self.nginx_execution_binding() == execution,
+                "Planned startup changed before exclusive publication")
+        self.state["nginx"]["publication"] = exclusive(NGINX_TARGET, data, 0o600)
+        self.save()
+        after = self.nginx_config_inventory(owned=True)
+        entry = self.state["nginx"]
+        require({key: value for key, value in after["files"].items() if key != NGINX_TARGET.name}
+                == before["files"] and after["directories"] == before["directories"],
+                "Unrelated configuration changed during publication")
+        require(all(after["files"][NGINX_TARGET.name][key] == entry["publication"][key]
+                    for key in ("dev", "ino", "sha256")), "Exclusive NGINX publication replaced")
+        entry.update(phase="published", after=after, published_epoch=time.time())
+        self.phase("ingress-config-published")
+        self.nginx_configuration_proof()
+
+    def nginx_configuration_proof(self):
+        entry = self.state.get("nginx")
+        require(isinstance(entry, dict) and entry.get("phase") == "published",
+                "No owned completed NGINX config publication")
+        self.nginx_fragment()
+        inventory = self.nginx_config_inventory(owned=True)
+        require(entry["source_sha256"] == self.contract["source_hashes"]["bundle/" + NGINX_MEMBER]
+                and inventory == entry["after"]
+                and all(inventory["files"][NGINX_TARGET.name][key] == entry["publication"][key]
+                        for key in ("dev", "ino", "sha256")),
+                "Owned source/inode/precedence binding changed; never adopt rewritten config")
+        execution = self.nginx_execution_binding()
+        require(execution["future_startup"] == entry["execution_before"]["future_startup"],
+                "Owned planned startup source/environment binding changed; never rebind")
+        return {"source_sha256": entry["source_sha256"], "configuration": inventory,
+                "execution": execution}
+
+    def nginx_absence_status(self):
+        remaining = []
+        template = ('go-template={{range .items}}{{.metadata.namespace}}{{"\\t"}}'
+                    '{{.metadata.name}}{{"\\t"}}{{.metadata.uid}}{{"\\t"}}'
+                    '{{if .status.phase}}{{.status.phase}}{{else}}-{{end}}{{"\\n"}}{{end}}')
+        for resource in ("helmcharts.helm.cattle.io", "daemonsets", "deployments", "pods"):
+            text = self.text_kube("get", resource, "-n", "kube-system", "-o", template)
+            for line in text.splitlines():
+                columns = line.split("\t")
+                require(len(columns) == 4 and columns[0] == "kube-system"
+                        and re.fullmatch(r"[a-z0-9][a-z0-9.-]*", columns[1])
+                        and re.fullmatch(r"[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}",
+                                         columns[2]),
+                        "Incomplete native NGINX metadata observation")
+                namespace, name, uid, phase = columns
+                if resource == "pods":
+                    require(phase in ("Pending", "Running", "Succeeded", "Failed", "Unknown"),
+                            "Incomplete native controller Pod phase")
+                if (name == NGINX or name.startswith(NGINX + "-")) and not (
+                        resource == "pods" and phase in ("Succeeded", "Failed")):
+                    remaining.append({"resource": resource, "namespace": namespace, "name": name, "uid": uid})
+        return {"chart_absent": not any(row["resource"] == "helmcharts.helm.cattle.io" for row in remaining),
+                "controllers_absent": not any(row["resource"] in ("daemonsets", "deployments") for row in remaining),
+                "active_controller_pods_absent": not any(row["resource"] == "pods" for row in remaining),
+                "remaining": remaining}
+
+    def wait_nginx_absence(self):
+        end = time.monotonic() + 300
+        while True:
+            self.nginx_configuration_proof()
+            result = self.nginx_absence_status()
+            if not result["remaining"]:
+                return result
+            require(time.monotonic() < end, "Bundled NGINX uninstall still pending; no restart/delete/waiver")
+            time.sleep(5)
 
     def register(self):
         require(self.state["phase"] == "registration-intent" and not self.state.get("registration_started"),
@@ -1104,6 +1700,7 @@ class Lifecycle:
         require(self.state["phase"] == "backup-verified", "Execute only the exact completed new recovery attempt")
         self.health()
         self.backup_proof()
+        self.publish_nginx_config()
         self.drain()
         self.packages()
         self.headless()
@@ -1124,7 +1721,8 @@ class Lifecycle:
         self.backup_proof()
         self.headless_audit()
         self.boot_selection()
-        self.phase("reboot-intent", reboot_authorized_epoch=time.time(), host_packages_complete=True)
+        self.phase("reboot-intent", reboot_authorized_epoch=time.time(), host_packages_complete=True,
+                   final_nginx_configuration=self.nginx_configuration_proof())
         command(["/usr/bin/systemctl", "reboot"], timeout=60)
         # An accepted reboot request is not a newboot or a completed maintenance receipt.
 
@@ -1215,10 +1813,15 @@ class Lifecycle:
                                        "boot-guard-disable-intent", "lock-delete-intent"),
                 "No postboot acceptance before a bound host/reboot intent")
         require(self.state.get("host_packages_complete") is True, "Native host work never completed")
+        require(self.state.get("nginx", {}).get("phase") == "published",
+                "No postboot acceptance without the owned additive NGINX publication")
         self.wait_postboot_api()
         boot = self.identity(postboot=True)
         self.headless_audit()
         require(not Path("/run/reboot-required").exists(), "New boot still requires a reboot")
+        self.state["nginx"]["postboot_absence"] = {
+            "boot_id": boot, **self.wait_nginx_absence()}
+        self.save()
         if self.state["phase"] == "boot-guard-disable-intent":
             require(self.unit_identity()["UnitFileState"] == "disabled",
                     "Uncertain boot-unit disable is not replayed")

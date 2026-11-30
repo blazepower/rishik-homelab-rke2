@@ -32,7 +32,7 @@ import tarfile
 import time
 
 
-SCOPE = "87b8f32c4034445ca93c8bf3b97069cc"
+SCOPE = "827d37baf8b54f73a6ca2fdaf3045f06"
 NODE = "rishik-controller"
 ROOT = Path("/var/lib/node-maintenance-controller") / SCOPE
 PUBLIC = Path("/var/lib/node-maintenance-controller-public") / SCOPE
@@ -67,6 +67,7 @@ SOURCE_FILES = WORKER_FILES + (
     ".github/scripts/test-controller-encrypted-recovery.py",
     ".github/scripts/controller-maintenance-bootstrap.py",
     ".github/scripts/test-controller-maintenance-bootstrap.py",
+    "node-config/rke2/90-disable-ingress-nginx.yaml",
 )
 ALIASES = {"controller.py": ".github/scripts/controller-maintenance.py",
            "recovery.py": ".github/scripts/controller-encrypted-recovery.py",
@@ -201,6 +202,11 @@ def source_bytes(name, data):
             "Private-key payload is forbidden")
     if name.endswith(".json"):
         refuse_credentials(json_value(text))
+    elif name == "node-config/rke2/90-disable-ingress-nginx.yaml":
+        settings = "\n".join(line for line in text.splitlines()
+                             if line.strip() and not line.lstrip().startswith("#"))
+        require(settings == "disable+:\n  - rke2-ingress-nginx",
+                "Only the reviewed additive NGINX-disable fragment is supported")
     else:
         try:
             tree = ast.parse(text, filename=name)
