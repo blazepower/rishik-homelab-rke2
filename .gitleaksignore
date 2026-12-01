@@ -4,3 +4,6 @@
 947627d7e25c9125dd55447deaa409f534a29ffe:.github/scripts/test-sure-runtime-ca-hardening.py:generic-password:251
 00e19431bfa048669da15b31d91701743664a36f:.github/scripts/test-native-app-ca-hardening.py:private-key:280
 5603bfdbb3ca4d833b8bf1e3a313c3ed1d61e892:.github/scripts/test-media-runtime-ca-hardening.py:private-key:211
+# Controller bootstrap's incomplete 35-byte PEM test and public kubectl checksum.
+2d7204159180918c1a652fd0d4ab3190bb0acaa2:.github/scripts/test-controller-maintenance-bootstrap.py:private-key:147
+2d7204159180918c1a652fd0d4ab3190bb0acaa2:.github/scripts/controller-maintenance.py:generic-api-key:29
