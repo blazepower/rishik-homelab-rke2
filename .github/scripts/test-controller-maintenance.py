@@ -13,7 +13,7 @@ import stat
 import subprocess
 import sys
 import time
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 import unittest
 import uuid
 from unittest.mock import Mock, patch
@@ -34,6 +34,7 @@ def load(name, filename):
 m = load("controller_lifecycle_source_test", "controller-maintenance.py")
 b = load("controller_bootstrap_source_test", "controller-maintenance-bootstrap.py")
 shared = load("controller_shared_storage_source_test", "node-maintenance.py")
+cold = load("controller_cold_storage_source_test", "node-maintenance-cold.py")
 NOW = 1796011918
 NEW_BOOT = "098dc6a9-4035-441c-a102-c62c9eea9e32"
 
@@ -67,13 +68,14 @@ def fixture():
     token = {"dev": 66306, "ino": 36056271, "size": 109, "mtime_ns": 1794013159482432977,
              "ctime_ns": 1794013159482432977, "uid": 0, "mode": 0o600}
     contract = {
-        "schema": "controller-maintenance-v1", "scope_id": m.SCOPE, "node": m.NODE,
+        "schema": "controller-maintenance-v3", "scope_id": m.SCOPE, "node": m.NODE,
         "old_boot_id": m.OLD_BOOT, "expected_kernel": m.KERNEL, "cluster_uid": b.CLUSTER_UID,
         "node_bindings": {
             name: {"uid": b.NODE_UIDS[name], "boot_id": boot, "source_version": m.VERSION}
             for name, boot in b.BOOTS.items()},
         "plan": plan, "plan_sha256": m.sha(m.canonical(plan)), "source_hashes": sources,
-        "authorization": {"decision": "authorize_controller_only_path", "scope_id": m.SCOPE},
+        "authorization": {"decision": "authorize_exact_three_engine_contract", "scope_id": m.SCOPE,
+                          "retirement_decision": "delete_kindle_data_and_backups"},
         "native_acceptance": {"source_hashes_sha256": m.sha(m.canonical(sources)),
                               "accepted": True, "platform": "linux-root", "zero_skips": True,
                               "receipt_sha256": "2" * 64},
@@ -82,8 +84,115 @@ def fixture():
         "token_confirmation": {"method": "operator-private-decrypt-exact-source-match", "confirmed": True,
                                "source_stat": token, "confirmed_epoch": NOW - 3},
         "token_metadata": copy.deepcopy(token),
+        **contract_fixture(),
     }
     return contract, policy
+
+
+def continuity_fixture():
+    """Synthetic historical37/current36 inventory, never a native or deployable approval."""
+    inventory = {resource: [] for resource in m.STORAGE_RESOURCES}
+    for index, name in enumerate([*m.ENGINE_EXCEPTIONS, *("fixture-volume-%02d" % n for n in range(34)),
+                                 m.RETIRED_VOLUME]):
+        volume_uid, engine_uid = m.ENGINE_EXCEPTIONS.get(name, ("volume-%d" % index, "engine-%d" % index))
+        if name == m.RETIRED_VOLUME:
+            volume_uid, engine_uid = ("242d7d7e-569d-4b5c-8557-c275ebfdd61e",
+                                      "2802b290-98d3-43cf-aa61-e995fe28332d")
+        meta = lambda child, uid: {"name": child, "uid": uid, "namespace": "storage"}
+        inventory["volumes.longhorn.io"].append({
+            "metadata": meta(name, volume_uid),
+            "spec": {"numberOfReplicas": 2, "nodeID": "", "image": "unchanged-image"},
+            "status": {"state": "detached"}})
+        inventory["engines.longhorn.io"].append({
+            "metadata": meta(name + "-e-0", engine_uid),
+            "spec": {"volumeName": name, "nodeID": "", "desireState": "stopped",
+                     "disableFrontend": False, "image": "unchanged-image"},
+            "status": {"currentState": "stopped", "endpoint": ""}})
+        inventory["volumeattachments.longhorn.io"].append({
+            "metadata": meta(name, "attachment-%d" % index),
+            "spec": {"volume": name, "attachmentTickets": {}}})
+        for node in m.WORKER_BOOTS:
+            replica = name + "-" + node
+            inventory["replicas.longhorn.io"].append({
+                "metadata": meta(replica, "uid-" + replica),
+                "spec": {"volumeName": name, "nodeID": node, "dataDirectoryName": "data-" + replica,
+                         "active": True, "healthyAt": "fixed-health", "failedAt": "",
+                         "desireState": "stopped", "image": "unchanged-image"},
+                "status": {"currentState": "stopped"}})
+    inventory.update(persistentvolumeclaims=[], persistentvolumes=[], pods=[],
+                     **{r: [] for r in ("snapshots.longhorn.io", "backups.longhorn.io",
+                                       "backupvolumes.longhorn.io", "orphans.longhorn.io",
+                                       "volumeattachments.storage.k8s.io")})
+    api = SimpleNamespace(
+        items=lambda resource, namespace=None: inventory[resource],
+        get=lambda resource, namespace=None, name=None: next(
+            row for row in inventory[resource] if row["metadata"]["name"] == name))
+    policy = {"storage_namespace": "storage", "quarantined_volumes": [], "_cold_profile": "worker1"}
+    fresh = cold.storage_snapshot(policy, api)
+    historical = copy.deepcopy(fresh)
+    fresh = [row for row in fresh if row["name"] != m.RETIRED_VOLUME]
+    for resource in m.STORAGE_RESOURCES:
+        inventory[resource][:] = [row for row in inventory[resource] if
+                                  row["metadata"]["name"] != m.RETIRED_VOLUME
+                                  and row.get("spec", {}).get("volumeName") != m.RETIRED_VOLUME]
+    pairs = []
+    for name, (volume_uid, engine_uid) in m.ENGINE_EXCEPTIONS.items():
+        engine = next(row for row in inventory["engines.longhorn.io"] if row["spec"]["volumeName"] == name)
+        historical_hash = m.sha(m.canonical({
+            key: (True if key == "disableFrontend" else item) for key, item in engine["spec"].items()
+            if key not in ("nodeID", "desireState", "replicaAddressMap", "upgradedReplicaAddressMap")}))
+        row = next(row for row in historical if row["name"] == name)
+        row["engines"][0]["spec_sha256"] = historical_hash
+        current_hash = next(row for row in fresh if row["name"] == name)["engines"][0]["spec_sha256"]
+        pairs.append({"volume_name": name, "volume_uid": volume_uid, "engine_name": name + "-e-0",
+                      "engine_uid": engine_uid, "historical_spec_sha256": historical_hash,
+                      "current_spec_sha256": current_hash,
+                      "historical_disable_frontend": True, "current_disable_frontend": False})
+    plan = {"storage": historical, "storage_nodes": [], "claims": [], "quarantine": {}}
+    value = {"schema": "controller-storage-continuity-v3", "historical_plan_sha256": m.HISTORICAL_APPROVAL,
+             "historical_storage_sha256": m.sha(m.canonical(historical)),
+             "proof_sha256": copy.deepcopy(m.STORAGE_PROOFS),
+             "native_controller_blob": m.LONGHORN_CONTROLLER_BLOB, "fresh_storage": fresh, "engine_pairs": pairs,
+             "retirement": copy.deepcopy(m.RETIREMENT_BINDING)}
+    observer = SimpleNamespace(storage_snapshot=cold.storage_snapshot,
+                               storage_node_bindings=Mock(return_value=[]), snapshot_attachment_gate=Mock(),
+                               WORKER="rishik-worker1", PEER="rishik-worker2",
+                               m=SimpleNamespace(quarantine_state=Mock(return_value={}),
+                                                 storage_check=shared.storage_check))
+    return value, plan, policy, observer, api, inventory
+
+
+def retirement_fixture(row):
+    """Protocol-only metadata derived from the synthetic original row, not private path reads."""
+    inv = {
+        "volume": {"name": row["name"], "uid": row["uid"], "size": "104857600"},
+        "attachment": {"name": row["name"], "uid": row["attachment_uid"]},
+        "engines": copy.deepcopy(row["engines"]),
+        "replicas": [{"name": child["name"], "uid": child["uid"], "nodeID": child["node"],
+                      "dataDirectoryName": child["data_directory"]} for child in row["replicas"]],
+        "pvc": {"namespace": "media", "name": "kindle-sender-data",
+                "uid": "1dc711b9-a2ab-4028-9040-6aa54a560edd"},
+        "pv": {"name": m.RETIRED_VOLUME, "uid": "68c3d06d-4c26-438a-a3df-9172ae9952e5"},
+        "snapshots": [{"name": "fixture-retired-snapshot", "uid": "fixture-retired-snapshot-uid"}],
+        "backups": [{"name": "fixture-retired-backup-%02d" % n, "uid": "fixture-backup-uid-%02d" % n}
+                    for n in range(14)],
+        "backupVolumes": [{"name": m.RETIRED_VOLUME + "-931d69d3",
+                          "uid": "5c791ce9-c914-4b6f-9c42-4c13a59fd808"}],
+    }
+    return {"inventory": inv, "backend": {"fixture": True}}, {"fixture": True}
+
+
+def contract_fixture():
+    """Only the two new synthetic fields; bootstrap tests reuse these exact validator fixtures."""
+    value = continuity_fixture()[0]
+    predecessor = {
+        "scope_id": m.PREDECESSOR_SCOPE, "source_sha256": m.PREDECESSOR_SOURCE,
+        "contract_sha256": "a" * 64, "state_sha256": "b" * 64, "state_canonical_sha256": "c" * 64,
+        "mutex_inode": {"dev": 1, "ino": 117}, "root_inode": {"dev": 1, "ino": 118},
+        "state_stat": {"dev": 1, "ino": 119, "uid": 0, "mode": 0o600, "size": 1,
+                       "mtime_ns": 1, "ctime_ns": 1},
+    }
+    return {"storage_continuity": value, "predecessor": predecessor}
 
 
 def nodes(contract, postboot=False):
@@ -261,6 +370,733 @@ class MemoryLifecycle(m.Lifecycle):
             return LOGS.encode()
         return b""
 
+
+class RetirementEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        row = next(r for r in continuity_fixture()[1]["storage"] if r["name"] == m.RETIRED_VOLUME)
+        self.intent = retirement_fixture(row)[0]
+        self.actor = b"class Native: pass\n"
+        self.journal = b'{"event":"fixture-complete"}\n'
+        self.binding = copy.deepcopy(m.RETIREMENT_BINDING)
+        self.binding["source_sha256"] = m.sha(self.actor)
+        self.intent.update(schema="kindle-retirement-intent-v3", authorization="delete_kindle_data_and_backups",
+                           source_sha256=self.binding["source_sha256"], actions=[{"fixture": True}] * 19,
+                           worker_proofs=[])
+        for index, replica in enumerate(self.intent["inventory"]["replicas"]):
+            self.intent["worker_proofs"].append({
+                "node": replica["nodeID"], "boot_id": m.WORKER_BOOTS[replica["nodeID"]],
+                "path": "fixture-replicas/" + replica["dataDirectoryName"],
+                "replica_uid": replica["uid"], "device": 1, "inode": 101 + index})
+        self.binding["intent_canonical_sha256"] = m.sha(json.dumps(self.intent, sort_keys=True).encode())
+        self.proof = {
+            "schema": "kindle-retirement-complete-v3", "source_sha256": self.binding["source_sha256"],
+            "intent_sha256": self.binding["intent_canonical_sha256"], "volume": m.RETIRED_VOLUME,
+            "journal_sha256": m.sha(self.journal), "native_epoch": 410,
+            "native_storage_objects_absent": True, "backend_volume_absent": True, "native_orphans_absent": True,
+            "actor_requested_shared_NAS_or_other_volume_deletion": False, "physical_absence": []}
+        for old in self.intent["worker_proofs"]:
+            self.proof["physical_absence"].append({
+                "schema": "kindle-replica-directory-absent-v1", "uid": 0, "node": old["node"],
+                "boot_id": old["boot_id"], "source_sha256": self.binding["source_sha256"],
+                "intent_sha256": self.binding["intent_canonical_sha256"], "path": old["path"],
+                "replica_uid": old["replica_uid"], "original_device": old["device"],
+                "original_inode": old["inode"], "exists": False, "matching_volume_directory_names": [],
+                "data_read": False, "data_changed": False, "native_epoch": 400})
+        self.raw = {"intent.json": json.dumps(self.intent, sort_keys=True).encode() + b"\n",
+                    "final-proof.json": json.dumps(self.proof, sort_keys=True).encode() + b"\n",
+                    "actor.py": self.actor}
+        self.binding.update(intent_sha256=m.sha(self.raw["intent.json"]),
+                            proof_sha256=m.sha(self.raw["final-proof.json"]), journal_sha256=m.sha(self.journal))
+
+    def evidence(self):
+        with patch.object(m, "RETIREMENT_BINDING", self.binding), \
+                patch.object(m, "RETIREMENT", REPO / ".validation-scratch" / "retirement-evidence-fixture"), \
+                patch.object(Path, "lstat", return_value=SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=0)), \
+                patch.object(m, "read", side_effect=lambda path, mode=0o444: self.raw[path.name]), \
+                patch.object(m, "file_sha", return_value=m.sha(self.journal)), \
+                patch.object(m, "exclusive", side_effect=AssertionError("No historical writer")), \
+                patch.object(m.time, "time", side_effect=AssertionError("Not a fresh physical proof")):
+            return m.retirement_evidence(copy.deepcopy(self.binding))
+
+    def test_completed_bound_proof_is_historical_without_retimestamping_or_reopening_workers(self):
+        before = m.canonical([self.intent, self.proof])
+        self.assertEqual(self.evidence(), (self.intent, self.proof))
+        self.assertEqual(m.canonical([self.intent, self.proof]), before)
+
+    def test_changed_proof_intent_journal_or_actor_bytes_are_rejected(self):
+        for name in ("intent.json", "final-proof.json", "actor.py", "journal.jsonl"):
+            self.setUp()
+            if name == "journal.jsonl":
+                self.journal += b"changed"
+            else:
+                self.raw[name] += b" "
+            with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, "Immutable retirement"):
+                self.evidence()
+
+    def test_historical_worker_proof_has_to_match_accepted_completion_not_current_time(self):
+        for field in ("replica_uid", "original_inode", "boot_id", "exists", "native_epoch"):
+            self.setUp()
+            self.proof["physical_absence"][0][field] = {
+                "replica_uid": "replacement", "original_inode": 999, "boot_id": NEW_BOOT,
+                "exists": True, "native_epoch": 229}[field]
+            self.raw["final-proof.json"] = json.dumps(self.proof, sort_keys=True).encode() + b"\n"
+            self.binding["proof_sha256"] = m.sha(self.raw["final-proof.json"])
+            with self.subTest(field=field), self.assertRaisesRegex(RuntimeError, "Historical worker absence"):
+                self.evidence()
+
+    def test_backend_executes_only_pinned_readonly_observer_not_actor_or_cli(self):
+        source = b'''class Native:
+    def get(self, *args):
+        return None
+    def backend(self, pinned):
+        return {"fixture_only": pinned}
+class Actor:
+    def __init__(self, *args):
+        raise AssertionError("Never construct retirement Actor")
+def main():
+    raise AssertionError("Never execute retirement CLI")
+if __name__ == "__main__":
+    main()
+'''
+        binding = {**m.RETIREMENT_BINDING, "source_sha256": m.sha(source)}
+        with patch.object(m, "RETIREMENT", REPO / ".validation-scratch" / "retirement-observer-fixture"), \
+                patch.object(m, "RETIREMENT_BINDING", binding), \
+                patch.object(m, "read", return_value=source) as read, \
+                patch.object(m, "command", side_effect=AssertionError("No live command")), \
+                patch.object(m, "exclusive", side_effect=AssertionError("No publication")):
+            self.assertEqual(m.retirement_backend({"backend": {"synthetic": True}}),
+                             {"fixture_only": {"synthetic": True}})
+            self.assertEqual(read.call_count, 2)
+            read.side_effect = [source, source + b" "]
+            with self.assertRaisesRegex(RuntimeError, "changed during native"):
+                m.retirement_backend({"backend": {}})
+
+    def test_retired_volume_reappearing_during_native_backend_observation_is_not_accepted(self):
+        observer = SimpleNamespace(
+            get=Mock(side_effect=[None, {"metadata": {"name": m.RETIRED_VOLUME}}]),
+            backend=Mock(return_value={"fixture_only": True}))
+        with patch.object(m, "RETIREMENT", REPO / ".validation-scratch" / "retirement-observer-race"), \
+                patch.object(m, "RETIREMENT_BINDING", {"source_sha256": m.sha(self.actor)}), \
+                patch.object(m, "read", return_value=self.actor), \
+                patch.object(m, "compiled_source", return_value=SimpleNamespace(Native=lambda: observer)), \
+                self.assertRaisesRegex(RuntimeError, "reappeared during backend"):
+            m.retirement_backend({"backend": {"fixture": True}})
+        observer.backend.assert_called_once_with({"fixture": True})
+
+
+class StorageContinuityTests(unittest.TestCase):
+    def setUp(self):
+        self.value, self.plan, self.policy, self.old, self.api, self.inventory = continuity_fixture()
+        self.approval = m.sha(m.canonical(self.plan))
+        self.value["historical_plan_sha256"] = self.approval
+        self.target = next(iter(m.ENGINE_EXCEPTIONS))
+        self.engine = next(row for row in self.inventory["engines.longhorn.io"]
+                           if row["spec"]["volumeName"] == self.target)
+        retired = next(row for row in self.plan["storage"] if row["name"] == m.RETIRED_VOLUME)
+        self.retirement = retirement_fixture(retired)
+        evidence = patch.object(m, "retirement_evidence", return_value=self.retirement)
+        self.addCleanup(evidence.stop)
+        evidence.start()
+        self.backend_value = {
+            "source_sha256": m.RETIREMENT_BINDING["source_sha256"], "native_uid": 0,
+            "native_epoch": time.time(), "volume": m.RETIRED_VOLUME, "volume_present": False,
+            "backup_names": [], "orphan_names": [], "volume_names": sorted(
+                row["metadata"]["name"] for row in self.inventory["volumes.longhorn.io"])}
+        backend = patch.object(m, "retirement_backend", side_effect=lambda intent: self.backend_value)
+        self.addCleanup(backend.stop)
+        backend.start()
+
+    def validate(self):
+        with patch.object(m, "HISTORICAL_APPROVAL", self.approval):
+            return m.storage_continuity(self.value, self.plan, self.policy, self.old, self.api)
+
+    def test_exact_native_shaped_pair_passes_without_mutating_plan_or_inventory(self):
+        before = m.canonical([self.plan, self.inventory])
+        with self.assertRaisesRegex(RuntimeError, "Volume/engine/replica/data-directory/policy drift"):
+            cold.cold_storage(self.plan, self.policy, self.api)
+        self.assertEqual(self.validate()["detached_two_clean"], 36)
+        self.assertEqual(m.canonical([self.plan, self.inventory]), before)
+        self.old.storage_node_bindings.assert_called_once_with(self.policy, self.api)
+        self.old.snapshot_attachment_gate.assert_called_once_with(self.policy, self.api)
+        self.old.m.quarantine_state.assert_called_once()
+
+    def test_each_of_the_two_approved_boolean_hashes_is_accepted_only_while_dormant(self):
+        for flag in (True, False):
+            self.engine["spec"]["disableFrontend"] = flag
+            with self.subTest(flag=flag):
+                self.assertEqual(self.validate()["detached_two_clean"], 36)
+
+    def test_fresh_contract_observer_uses_actual_inventory_and_validates_before_returning(self):
+        context = SimpleNamespace(plan=self.plan, policy=self.policy, api=self.api)
+        with patch.object(m, "HISTORICAL_APPROVAL", self.approval), \
+                patch.object(m, "historical_readonly", return_value=(self.old, context, {})):
+            before = m.canonical([self.plan, self.inventory])
+            self.assertEqual(m.observe_storage_continuity(), self.value)
+            self.assertEqual(m.canonical([self.plan, self.inventory]), before)
+            self.engine["spec"]["image"] = "unapproved-image"
+            with self.assertRaises(RuntimeError):
+                m.observe_storage_continuity()
+
+    def test_other_field_uid_engine_and_replica_directory_drift_fail(self):
+        for change in ("field", "uid", "engine", "directory"):
+            self.setUp()
+            if change == "field":
+                self.engine["spec"]["image"] = "other-image"
+            elif change == "uid":
+                self.engine["metadata"]["uid"] = "replacement"
+            elif change == "engine":
+                self.engine["metadata"]["name"] += "-replacement"
+            else:
+                self.inventory["replicas.longhorn.io"][0]["spec"]["dataDirectoryName"] = "different-directory"
+            with self.subTest(change=change), self.assertRaises((RuntimeError, KeyError)):
+                self.validate()
+
+    def test_foreign_volume_additional_or_orphan_engine_and_replica_fail(self):
+        for resource, operation in (("volumes.longhorn.io", "add"), ("engines.longhorn.io", "add"),
+                                    ("engines.longhorn.io", "orphan"), ("replicas.longhorn.io", "add"),
+                                    ("volumeattachments.longhorn.io", "add"),
+                                    ("volumes.longhorn.io", "remove")):
+            self.setUp()
+            if operation == "remove":
+                self.inventory[resource].pop()
+            else:
+                row = copy.deepcopy(self.inventory[resource][0])
+                row["metadata"]["name"] += "-extra"
+                row["metadata"]["uid"] += "-extra"
+                if operation == "orphan":
+                    row["spec"]["volumeName"] = "foreign-volume"
+                self.inventory[resource].append(row)
+            with self.subTest(resource=resource, operation=operation), self.assertRaises((RuntimeError, KeyError)):
+                self.validate()
+
+    def test_absent_nonboolean_or_unapproved_pair_fails(self):
+        for flag in (None, 0, 1, "false"):
+            self.engine["spec"]["disableFrontend"] = flag
+            with self.subTest(flag=flag), self.assertRaises(RuntimeError):
+                self.validate()
+        del self.engine["spec"]["disableFrontend"]
+        with self.assertRaises(RuntimeError):
+            self.validate()
+        self.setUp()
+        pair = self.value["engine_pairs"][0]
+        pair["historical_disable_frontend"], pair["current_disable_frontend"] = False, True
+        with self.assertRaises(RuntimeError):
+            self.validate()
+
+    def test_active_frontend_tickets_attachment_start_or_dirty_copy_fail(self):
+        for change in ("endpoint", "running", "ticket", "attached", "copy", "node"):
+            self.setUp()
+            if change == "endpoint":
+                self.engine["status"]["endpoint"] = "active"
+            elif change == "running":
+                self.engine["status"]["currentState"] = "running"
+            elif change == "ticket":
+                self.inventory["volumeattachments.longhorn.io"][0]["spec"]["attachmentTickets"] = {"new": {}}
+            elif change == "attached":
+                self.inventory["volumes.longhorn.io"][0]["status"]["state"] = "attached"
+            elif change == "node":
+                self.engine["spec"]["nodeID"] = "rishik-worker1"
+            else:
+                self.inventory["replicas.longhorn.io"][0]["status"]["rebuilding"] = True
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                self.validate()
+
+    def test_all_namespace_consumers_including_terminating_pending_are_rejected(self):
+        self.inventory["persistentvolumes"] = [{
+            "metadata": {"name": "target-pv", "uid": "fixture-other-pv"}, "spec": {"csi": {
+                "driver": "driver.longhorn.io", "volumeHandle": self.target}}}]
+        self.inventory["persistentvolumeclaims"] = [{
+            "metadata": {"name": "claim", "namespace": "different-namespace", "uid": "fixture-other-claim"},
+            "spec": {"volumeName": "target-pv"}}]
+        consumer = {"metadata": {"name": "consumer", "namespace": "different-namespace",
+                                "deletionTimestamp": "still-present"},
+                    "spec": {"volumes": [{"persistentVolumeClaim": {"claimName": "claim"}}]},
+                    "status": {"phase": "Pending"}}
+        self.inventory["pods"] = [consumer]
+        with self.assertRaisesRegex(RuntimeError, "all-namespace consumer"):
+            self.validate()
+        consumer["status"]["phase"] = "Succeeded"
+        self.assertEqual(self.validate()["detached_two_clean"], 36)
+
+    def test_proof_hash_historical_digest_and_attempted_rebase_fail(self):
+        for change in ("proof", "digest", "rebase", "fresh-other"):
+            self.setUp()
+            if change == "proof":
+                self.value["proof_sha256"]["single_field"] = "0" * 64
+            elif change == "digest":
+                self.value["historical_storage_sha256"] = "0" * 64
+            elif change == "rebase":
+                self.plan["storage"] = copy.deepcopy(self.value["fresh_storage"])
+            else:
+                self.value["fresh_storage"][-1]["spec_sha256"] = "0" * 64
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                self.validate()
+
+    def test_retirement_scope_proof_intent_journal_and_source_cannot_be_substituted(self):
+        for field in m.RETIREMENT_BINDING:
+            self.setUp()
+            self.value["retirement"][field] = "unapproved"
+            with self.subTest(field=field), self.assertRaisesRegex(RuntimeError, "immutable Kindle"):
+                self.validate()
+        self.setUp()
+        self.value["retirement"]["another_missing_volume"] = "not-authorized"
+        with self.assertRaises(RuntimeError):
+            self.validate()
+
+    def test_exact_retired_historical_identities_and_directories_remain_bound(self):
+        for field in ("volume", "engine", "replica", "directory", "attachment"):
+            self.setUp()
+            row = next(r for r in self.plan["storage"] if r["name"] == m.RETIRED_VOLUME)
+            if field == "volume":
+                row["uid"] = "replacement"
+            elif field == "engine":
+                row["engines"][0]["uid"] = "replacement"
+            elif field == "replica":
+                row["replicas"][0]["uid"] = "replacement"
+            elif field == "directory":
+                row["replicas"][0]["data_directory"] = "replacement"
+            else:
+                row["attachment_uid"] = "replacement"
+            self.approval = m.sha(m.canonical(self.plan))
+            self.value["historical_plan_sha256"] = self.approval
+            self.value["historical_storage_sha256"] = m.sha(m.canonical(self.plan["storage"]))
+            with self.subTest(field=field), self.assertRaisesRegex(RuntimeError, "Historical Kindle identity"):
+                self.validate()
+
+    def test_retired_snapshots_backups_and_backup_volume_reappearance_fail(self):
+        for resource, kind in (("snapshots.longhorn.io", "snapshots"), ("backups.longhorn.io", "backups"),
+                               ("backupvolumes.longhorn.io", "backupVolumes")):
+            for binding in ("name", "uid", "volume", "backupVolume"):
+                self.setUp()
+                old = self.retirement[0]["inventory"][kind][0]
+                obj = {"metadata": {"name": "foreign", "uid": "foreign", "namespace": "storage"},
+                       "spec": {}, "status": {}}
+                if binding in ("name", "uid"):
+                    obj["metadata"][binding] = old[binding]
+                elif binding == "volume":
+                    obj["status"]["volumeName"] = m.RETIRED_VOLUME
+                else:
+                    obj["spec"]["backupVolumeName"] = self.retirement[0]["inventory"]["backupVolumes"][0]["name"]
+                self.inventory[resource].append(obj)
+                with self.subTest(resource=resource, binding=binding), self.assertRaisesRegex(
+                        RuntimeError, "Retired Kindle storage/backup"):
+                    self.validate()
+
+    def test_retired_pvc_pv_csi_and_orphan_reappearance_fail(self):
+        for kind in ("pvc", "pv", "csi", "orphan"):
+            self.setUp()
+            if kind == "pvc":
+                self.inventory["persistentvolumeclaims"].append({
+                    "metadata": {"name": "kindle-sender-data", "namespace": "media", "uid": "new-uid"}, "spec": {}})
+            elif kind == "pv":
+                self.inventory["persistentvolumes"].append({
+                    "metadata": {"name": "new-pv", "uid": "new-uid"},
+                    "spec": {"csi": {"volumeHandle": m.RETIRED_VOLUME}}})
+            elif kind == "csi":
+                self.inventory["volumeattachments.storage.k8s.io"].append({
+                    "spec": {"source": {"persistentVolumeName": m.RETIRED_VOLUME}}})
+            else:
+                self.inventory["orphans.longhorn.io"].append({
+                    "spec": {"parameters": {"directory": m.RETIRED_VOLUME + "-retired-directory"}}})
+            with self.subTest(kind=kind), self.assertRaisesRegex(RuntimeError, "Retired Kindle"):
+                self.validate()
+
+    def test_retired_pending_consumer_is_refused_even_without_a_pvc(self):
+        consumer = {"metadata": {"name": "retired-consumer", "namespace": "media"},
+                    "spec": {"volumes": [{"persistentVolumeClaim": {"claimName": "kindle-sender-data"}}]},
+                    "status": {"phase": "Pending"}}
+        self.inventory["pods"] = [consumer]
+        with self.assertRaisesRegex(RuntimeError, "Retired Kindle has an active"):
+            self.validate()
+        consumer["status"]["phase"] = "Succeeded"
+        self.assertEqual(self.validate()["detached_two_clean"], 36)
+
+    def test_backend_reappearance_unrelated_loss_or_stale_receipt_fails(self):
+        changes = {"volume_present": True, "backup_names": ["retired-backup"], "orphan_names": ["orphan"],
+                   "volume_names": self.backend_value["volume_names"][:-1], "native_epoch": time.time() - 181,
+                   "source_sha256": "0" * 64, "native_uid": 1000}
+        for field, value in changes.items():
+            self.setUp()
+            self.backend_value[field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(RuntimeError, "Fresh native backend"):
+                self.validate()
+
+    def test_only_exact_retired_original_claim_can_be_absent(self):
+        inv = self.retirement[0]["inventory"]
+        row = {"namespace": inv["pvc"]["namespace"], "pvc": inv["pvc"]["name"],
+               "pvc_uid": inv["pvc"]["uid"], "pv": inv["pv"]["name"], "pv_uid": inv["pv"]["uid"]}
+        self.plan["claims"] = [row]
+        self.approval = m.sha(m.canonical(self.plan))
+        self.value["historical_plan_sha256"] = self.approval
+        self.assertEqual(self.validate()["detached_two_clean"], 36)
+        row["pvc_uid"] = "replacement"
+        self.approval = m.sha(m.canonical(self.plan))
+        self.value["historical_plan_sha256"] = self.approval
+        with self.assertRaisesRegex(RuntimeError, "exact original Kindle binding"):
+            self.validate()
+
+    def test_nonexception_engine_flag_is_still_exactly_historical(self):
+        engine = self.inventory["engines.longhorn.io"][-1]
+        engine["spec"]["disableFrontend"] = True
+        with self.assertRaises(RuntimeError):
+            self.validate()
+
+    def test_missing_or_foreign_storage_profile_cannot_skip_remaining_cold_guards(self):
+        for profile in (None, "worker2"):
+            self.policy["_cold_profile"] = profile
+            with self.subTest(profile=profile), self.assertRaises(RuntimeError):
+                self.validate()
+
+    def test_every_remaining_cold_guard_remains_mandatory(self):
+        for guard in ("disk", "snapshot", "quarantine", "copies", "claim"):
+            self.setUp()
+            if guard == "disk":
+                self.old.storage_node_bindings.return_value = ["drift"]
+            elif guard == "snapshot":
+                self.old.snapshot_attachment_gate.side_effect = RuntimeError("snapshot hold")
+            elif guard == "quarantine":
+                self.old.m.quarantine_state.side_effect = RuntimeError("physical preserved copy")
+            elif guard == "copies":
+                self.inventory["replicas.longhorn.io"][-1]["status"]["currentState"] = "running"
+            else:
+                self.plan["claims"] = [{"namespace": "fixture", "pvc": "claim", "pv": "pv",
+                                       "pvc_uid": "expected", "pv_uid": "expected",
+                                       "pvc_spec_sha256": "0" * 64, "pv_spec_sha256": "0" * 64}]
+                self.approval = m.sha(m.canonical(self.plan))
+                self.value["historical_plan_sha256"] = self.approval
+                self.inventory["persistentvolumeclaims"] = [{
+                    "metadata": {"namespace": "fixture", "name": "claim", "uid": "different"}, "spec": {}}]
+                self.inventory["persistentvolumes"] = [{
+                    "metadata": {"name": "pv", "uid": "different"}, "spec": {}}]
+            with self.subTest(guard=guard), self.assertRaises(RuntimeError):
+                self.validate()
+
+    def test_readonly_dispatcher_rejects_writes_and_credentials_before_command(self):
+        with patch.object(m, "command", side_effect=AssertionError("Must not execute")):
+            for args in (("delete", "pods"), ("get", "secrets"), ("get", "sealedsecrets"),
+                         ("get", "--raw=/other"), ("patch", "volumes.longhorn.io"),
+                         ("version",), ("version", "--client", "-o", "json"),
+                         ("version", "-o", "yaml"), ("version", "-o", "json", "--context=foreign")):
+                with self.subTest(args=args), self.assertRaises(RuntimeError):
+                    m.readonly_text_kube(*args)
+        healthcheck = ("-n", "media", "exec", "deploy/qbittorrent", "-c", "gluetun", "--",
+                       "/gluetun-entrypoint", "healthcheck")
+        with patch.object(m, "command", return_value=b"healthy") as command:
+            self.assertEqual(m.readonly_text_kube(*healthcheck), "healthy")
+            command.assert_called_once_with([*m.K, *healthcheck], timeout=120)
+        with patch.object(m, "command", side_effect=AssertionError("No broader exec")):
+            with self.assertRaises(RuntimeError):
+                m.readonly_text_kube(*healthcheck[:-1], "other-operation")
+
+    def test_actual_historical_gate_retains_full_scope_after_continuity_validation(self):
+        inv = self.retirement[0]["inventory"]
+        self.plan.update(controllers=[{}] * 37, temporary_pdbs=[{"workload": {}}] * 10,
+                         migration={"controllers": [{}], "claims": [{
+                             "namespace": inv["pvc"]["namespace"], "name": inv["pvc"]["name"],
+                             "uid": inv["pvc"]["uid"], "pv": inv["pv"]["name"], "pv_uid": inv["pv"]["uid"]}]},
+                         application_probes=[],
+                         source_bindings={"immutable": "binding"})
+        self.approval = m.sha(m.canonical(self.plan))
+        self.value["historical_plan_sha256"] = self.approval
+        self.old.source_bindings = lambda: self.plan["source_bindings"]
+        self.old.native_gate = Mock()
+        self.old.h = SimpleNamespace(worker_unit_status=Mock(), worker_cgroup_empty=Mock())
+        coordinator = SimpleNamespace(plan=self.plan, policy=self.policy, api=self.api,
+                                      original_state=Mock(), ha_restored=Mock(), replicas_ready=Mock())
+        contract = fixture()[0]
+        contract["storage_continuity"] = self.value
+        context = SimpleNamespace(contract=contract, unit_status=lambda unit: {"UnitFileState": "disabled"})
+        restoration = SimpleNamespace(old_units_idle=Mock(), unit_bytes=lambda: {}, PREFIX="fixture",
+                                      OLD_PREFIX="fixture-old")
+        restored = {"completed": True, "maintenance_success": False,
+                    "phase": "external-failed-run-recovered", "owned_lock_absent": True,
+                    "restoration_source_sha256": m.RESTORATION_SHA}
+        with patch.object(m, "ORIGINAL", REPO / ".validation-scratch" / "historical-original"), \
+                patch.object(m, "RESTORATION", REPO / ".validation-scratch" / "historical-restoration"), \
+                patch.object(m, "file_sha", side_effect=lambda path, mode:
+                          contract["historical_frozen_sha"]["original_state_sha256"
+                          if path.parent == m.ORIGINAL else "restoration_state_sha256"]), \
+                patch.object(m, "read", return_value=m.canonical(restored)), \
+                patch.object(m, "module", return_value=restoration), \
+                patch.object(m, "historical_readonly", return_value=(
+                    self.old, coordinator, {"completed": False, "host_complete": False})), \
+                patch.object(m, "HISTORICAL_APPROVAL", self.approval):
+            result = m.Lifecycle.historical_health(context)
+        self.assertEqual((result["controllers"], result["budgets"]), (37, 10))
+        self.old.native_gate.assert_called_once_with(self.plan, self.policy, self.api, returned=True)
+        coordinator.original_state.assert_called_once()
+        coordinator.ha_restored.assert_called_once()
+        self.assertEqual(coordinator.replicas_ready.call_count, 11)
+        restoration.old_units_idle.assert_called_once()
+        restricted = restoration.old_units_idle.call_args.args[0]
+        self.assertIs(restricted.h.worker_unit_status, self.old.h.worker_unit_status)
+        self.assertFalse(hasattr(restricted, "Journal"))
+
+    def test_preflight_executes_actual_same_health_path_without_lifecycle_constructor(self):
+        contract, policy = fixture()
+        files = {name: (REPO / name).read_bytes().replace(b"\r\n", b"\n") for name in m.MEMBERS}
+        contract["source_hashes"] = b.installed_hashes(files)
+        contract["plan"]["runner_sha256"] = contract["source_hashes"]["bundle/.github/scripts/node-maintenance.py"]
+        contract["plan"]["policy_sha256"] = contract["source_hashes"]["bundle/node-config/maintenance/policy.json"]
+        contract["plan_sha256"] = m.sha(m.canonical(contract["plan"]))
+        contract["native_acceptance"]["source_hashes_sha256"] = m.sha(m.canonical(contract["source_hashes"]))
+        observed = []
+        common = SimpleNamespace(
+            reviewed_plex_downtime=lambda policy, pods: contract["plan"]["reviewed_plex_downtime"],
+            profile_policy=shared.profile_policy,
+            health=lambda policy: observed.append("current-full-storage") or {"strict": True})
+
+        def historical(context):
+            observed.append("historical-full")
+            return {"controllers": 37, "budgets": 10}
+
+        @contextmanager
+        def fence(binding, observer):
+            observed.append("fence-held")
+            yield
+            observed.append("fence-rechecked")
+
+        with patch.object(m, "ROOT", REPO / ".validation-scratch" / "preflight-context"), \
+                patch.object(m.os, "name", "posix"), patch.object(m.os, "geteuid", return_value=0, create=True), \
+                patch.object(m.socket, "gethostname", return_value=m.NODE), \
+                patch.object(m, "compiled_source", side_effect=lambda data, path, name:
+                             common if name.endswith("_m") else SimpleNamespace()), \
+                patch.object(m, "predecessor_fence", side_effect=fence), \
+                patch.object(m.Lifecycle, "__init__", side_effect=AssertionError("No lifecycle constructor")), \
+                patch.object(m.Lifecycle, "identity", return_value=m.OLD_BOOT), \
+                patch.object(m.Lifecycle, "cluster_lock"), patch.object(m.Lifecycle, "rows", return_value=[]), \
+                patch.object(m.Lifecycle, "historical_health", historical), \
+                patch.object(m.Lifecycle, "native_workers", return_value={}), \
+                patch.object(m.Lifecycle, "host_readiness"), patch.object(m.Lifecycle, "boot_selection"), \
+                patch.object(m.Lifecycle, "nginx_config_inventory"), \
+                patch.object(m.Lifecycle, "nginx_execution_binding"), \
+                patch.object(m, "command", side_effect=AssertionError("No live command")), \
+                patch.object(m, "exclusive", side_effect=AssertionError("No publication")):
+            result = m.readonly_preflight(contract, files)
+            self.assertEqual(observed, ["fence-held", "current-full-storage",
+                                        "historical-full", "fence-rechecked"])
+            self.assertFalse(result["lifecycle_constructed"])
+            observed.clear()
+            with patch.object(m.Lifecycle, "historical_health", side_effect=RuntimeError("storage mismatch")), \
+                    self.assertRaisesRegex(RuntimeError, "storage mismatch"):
+                m.readonly_preflight(contract, files)
+            self.assertEqual(observed, ["fence-held", "current-full-storage"])
+
+    def test_readonly_preflight_real_identity_uses_exact_native_version_query(self):
+        contract, _ = fixture()
+        files = {name: (REPO / name).read_bytes().replace(b"\r\n", b"\n") for name in m.MEMBERS}
+        contract["source_hashes"] = b.installed_hashes(files)
+        contract["plan"]["runner_sha256"] = contract["source_hashes"]["bundle/.github/scripts/node-maintenance.py"]
+        contract["plan"]["policy_sha256"] = contract["source_hashes"]["bundle/node-config/maintenance/policy.json"]
+        contract["plan_sha256"] = m.sha(m.canonical(contract["plan"]))
+        contract["native_acceptance"]["source_hashes_sha256"] = m.sha(m.canonical(contract["source_hashes"]))
+        binary = REPO / ".validation-scratch" / "readonly-version-containerd"
+        binding = {
+            "containerd_path": str(binary), "containerd_resolved_path": str(binary),
+            "containerd_sha256": "7" * 64, "containerd_revision": "fixture-revision",
+            "profile_sha256": "8" * 64, "profile_raw_sha256": "9" * 64}
+        host = SimpleNamespace(
+            apparmor_binding=lambda: binding,
+            _enforced_profile_raw_digest=lambda *args: binding["profile_raw_sha256"])
+        bootstrap = SimpleNamespace(token_metadata=Mock(return_value=contract["token_metadata"]),
+                                    validate_token_confirmation=Mock())
+        common = SimpleNamespace(
+            reviewed_plex_downtime=lambda policy, pods: contract["plan"]["reviewed_plex_downtime"],
+            profile_policy=shared.profile_policy, health=lambda policy: {"fixture": True})
+        responses = {
+            ("version", "-o", "json"): {key: {"gitVersion": m.VERSION}
+                                      for key in ("clientVersion", "serverVersion")},
+            ("get", "namespace", "kube-system", "-o", "json"): {"metadata": {"uid": m.CLUSTER_UID}},
+            ("get", "nodes", "-A", "-o", "json"): {"items": nodes(contract)},
+            ("get", "helmrelease", "kured", "-n", "monitoring", "-o", "json"): {"spec": {"suspend": True}},
+            ("get", "pods", "-A", "-o", "json"): {"items": []},
+        }
+        queries = []
+
+        def command(argv, **kwargs):
+            if argv == [str(binary), "--version"]:
+                return ("containerd github.com/k3s-io/containerd v2.2.10-k3s1 "
+                        + binding["containerd_revision"]).encode()
+            self.assertEqual(argv[:len(m.K)], m.K)
+            query = tuple(argv[len(m.K):])
+            self.assertIn(query, responses)
+            self.assertEqual(kwargs, {"timeout": 120})
+            queries.append(query)
+            return m.canonical(responses[query])
+
+        def unit_status(context, unit):
+            return ({"LoadState": "loaded", "ActiveState": "active", "UnitFileState": "enabled"}
+                    if unit == "apparmor.service" else
+                    {"LoadState": "loaded", "ActiveState": "active", "MainPID": "123", "ControlPID": "0"})
+
+        @contextmanager
+        def fence(binding, observer):
+            yield
+
+        patches = (
+                patch.object(m, "ROOT", REPO / ".validation-scratch" / "preflight-real-identity"),
+                patch.object(m, "os", SimpleNamespace(name="posix", geteuid=lambda: 0)),
+                patch.object(m.socket, "gethostname", return_value=m.NODE),
+                patch.object(m.platform, "machine", return_value="x86_64"),
+                patch.object(m.platform, "release", return_value="7.0.0-38-generic"),
+                patch.object(Path, "resolve", autospec=True, side_effect=lambda path, **kwargs: path),
+                patch.object(Path, "read_text", autospec=True, side_effect=lambda path, **kwargs:
+                             m.OLD_BOOT if path.name == "boot_id" else "fixture-enforced-profile"),
+                patch.object(m, "read", return_value=b'ID=ubuntu\nVERSION_ID="26.04"\n'),
+                patch.object(m, "file_sha", side_effect=lambda path, mode:
+                             binding["containerd_sha256"] if path == binary else
+                             binding["profile_sha256"] if path.name == m.PROFILE else m.CLIENT),
+                patch.object(m, "compiled_source", side_effect=lambda data, path, name:
+                             common if name.endswith("_m") else host if name.endswith("_h") else bootstrap),
+                patch.object(m, "predecessor_fence", side_effect=fence),
+                patch.object(m.Lifecycle, "__init__", side_effect=AssertionError("No lifecycle constructor")),
+                patch.object(m.Lifecycle, "cluster_lock"), patch.object(m.Lifecycle, "unit_status", unit_status),
+                patch.object(m.Lifecycle, "historical_health", return_value={"controllers": 37, "budgets": 10}),
+                patch.object(m.Lifecycle, "native_workers", return_value={}),
+                patch.object(m.Lifecycle, "host_readiness"), patch.object(m.Lifecycle, "boot_selection"),
+                patch.object(m.Lifecycle, "nginx_config_inventory"),
+                patch.object(m.Lifecycle, "nginx_execution_binding"),
+                patch.object(m, "command", side_effect=command),
+                patch.object(m, "exclusive", side_effect=AssertionError("No publication")))
+        with ExitStack() as stack:
+            for item in patches:
+                stack.enter_context(item)
+            result = m.readonly_preflight(contract, files)
+        self.assertEqual(queries, list(responses))
+        self.assertEqual(result["health"]["boot_id"], m.OLD_BOOT)
+        self.assertFalse(result["lifecycle_constructed"])
+
+    def test_pinned_historical_loader_has_no_runtime_journal_clock_or_coordinator_constructor(self):
+        names = ("original_state", "original_controllers", "autoscaling_restored", "ha_restored",
+                 "replicas_ready", "controllers_stopped")
+        coordinator_class = type("PinnedC47CoordinatorShape", (), {
+            **{name: getattr(cold.Coordinator, name) for name in names},
+            "__init__": lambda *args: self.fail("Never construct original Coordinator")})
+        policy = fixture()[1]
+        policy_data = m.canonical(policy)
+        source_data = {relative: (policy_data if relative.endswith("policy.json") else b"fixture-source\n")
+                       for relative in m.HISTORICAL_SOURCES}
+        source_hashes = {relative: m.sha(data) for relative, data in source_data.items()}
+        plan = {"source_bindings": source_hashes, "policy_sha256": m.sha(policy_data),
+                "controller_client": {"sha256": m.CLIENT}, "cluster_uid": m.CLUSTER_UID}
+        old = SimpleNamespace(
+            Coordinator=coordinator_class, select_profile=Mock(), source_bindings=lambda: source_hashes,
+            m=SimpleNamespace(profile_policy=shared.profile_policy,
+                              get=Mock(return_value={"metadata": {"uid": m.CLUSTER_UID}}), items=Mock()),
+            Journal=Mock(side_effect=AssertionError("No Journal")),
+            load_runtime=Mock(side_effect=AssertionError("No load_runtime")))
+
+        def historical_bytes(path, mode=0o444):
+            relative = path.relative_to(m.ORIGINAL).as_posix()
+            return m.canonical(plan) if relative == "plan.json" else (
+                b'{"completed":false,"host_complete":false}' if relative == "state.json" else source_data[relative])
+
+        with patch.object(m, "ORIGINAL", REPO / ".validation-scratch" / "historical-loader-fixture"), \
+                patch.object(m, "K", [str(HERE / "test-controller-maintenance.py")]), \
+                patch.object(m, "HISTORICAL_SOURCES", source_hashes), \
+                patch.object(m, "HISTORICAL_APPROVAL", m.sha(m.canonical(plan))), \
+                patch.object(m, "read", side_effect=historical_bytes), \
+                patch.object(m.Path, "lstat", return_value=SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=0)), \
+                patch.object(m.Path, "resolve", return_value=HERE / "test-controller-maintenance.py"), \
+                patch.object(m, "file_sha", return_value=m.CLIENT), \
+                patch.object(m, "module", return_value=old), \
+                patch.object(m, "command", side_effect=AssertionError("No native command")):
+            result, coordinator, original = m.historical_readonly()
+        self.assertIs(result, old)
+        old.Journal.assert_not_called()
+        old.load_runtime.assert_not_called()
+        old.select_profile.assert_called_once_with("worker1")
+        self.assertEqual(set(vars(coordinator.api)), {"get", "items"})
+        self.assertNotIn("journal", vars(coordinator))
+        self.assertNotIn("now", vars(coordinator))
+        self.assertFalse(original["completed"])
+
+
+class PredecessorTests(unittest.TestCase):
+    def state(self):
+        return {"scope_id": m.PREDECESSOR_SCOPE, "source_sha256": m.PREDECESSOR_SOURCE,
+                "contract_sha256": "a" * 64, "phase": "registration-intent", "revision": 2,
+                "started_epoch": NOW - 2, "last_epoch": NOW, "deadline_epoch": None, "completed": False,
+                "mutex_inode": {"dev": 1, "ino": 117},
+                "failure": {"operation": "register", "type": "RuntimeError",
+                            "captured_epoch": NOW - 1, "phase": "registration-intent"}}
+
+    def observation(self, state):
+        meta = SimpleNamespace(st_dev=1, st_ino=119, st_uid=0, st_mode=stat.S_IFREG | 0o600,
+                               st_size=1, st_mtime_ns=1, st_ctime_ns=1)
+        return m.predecessor_observation(m.canonical(state), SimpleNamespace(st_dev=1, st_ino=117),
+                                         meta, SimpleNamespace(st_dev=1, st_ino=118))
+
+    def test_pure_predecessor_binding_retains_raw_canonical_and_inode_identity(self):
+        state = self.state()
+        with patch.object(m, "command", side_effect=AssertionError("No native command")), \
+                patch.object(m.os, "open", side_effect=AssertionError("No filesystem open")):
+            value = self.observation(state)
+        self.assertEqual(value["state_canonical_sha256"], m.sha(m.canonical(state)))
+        self.assertEqual(value["mutex_inode"], state["mutex_inode"])
+
+    def test_registration_started_or_relabelled_state_cannot_be_fenced_as_inert(self):
+        for key, item in (("registration_started", True), ("unit_publication", {"dev": 1, "ino": 2}),
+                          ("lock_uid", "owned"), ("phase", "registered"), ("completed", True),
+                          ("source_sha256", "0" * 64), ("scope_id", m.SCOPE)):
+            state = self.state()
+            state[key] = item
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                self.observation(state)
+
+    def test_actual_registration_holds_fence_until_owned_global_reservation_is_published(self):
+        contract = fixture()[0]
+        events, global_lock, inside = [], [], []
+        context = SimpleNamespace(contract=contract, contract_sha=m.sha(m.canonical(contract)),
+                                  state={"phase": "registration-intent"}, bootstrap=SimpleNamespace(
+                                      owned_directory=Mock()), host_readiness=Mock(), boot_selection=lambda: {},
+                                  unit_status=lambda unit: {"MainPID": "117"}, save=Mock())
+        context.health = lambda absent_lock=False: {"native_workers": {}}
+        context.lock_value = MethodType(m.Lifecycle.lock_value, context)
+
+        def phase(name, **details):
+            context.state.update(phase=name, **details)
+            events.append(name)
+
+        def cluster_lock(absent=False):
+            self.assertTrue(inside, "Ownership checks must remain inside predecessor fence")
+            self.assertEqual(bool(global_lock), not absent)
+            if not absent:
+                self.assertEqual(context.state["lock_uid"], "new-owned-uid")
+
+        def kube(*args, **kwargs):
+            self.assertTrue(inside, "No API publication outside predecessor fence")
+            result = copy.deepcopy(context.lock_value())
+            if "--dry-run=server" not in args:
+                global_lock.append("new-owned-uid")
+                result["metadata"]["uid"] = "new-owned-uid"
+                events.append("global-published")
+            return result
+
+        @contextmanager
+        def fence(binding, observer, publishing=False):
+            self.assertIs(binding, contract["predecessor"])
+            self.assertTrue(publishing)
+            inside.append(True)
+            events.append("fence-acquired")
+            yield
+            cluster_lock()
+            events.append("fence-released")
+            inside.pop()
+
+        context.phase, context.cluster_lock, context.kube = phase, cluster_lock, kube
+        context.unit_identity = lambda: {"ActiveState": "inactive", "UnitFileState": "disabled",
+                                         "Job": "0", "MainPID": "0", "ControlPID": "0"}
+        context.register_fenced = MethodType(m.Lifecycle.register_fenced, context)
+        with patch.object(m, "UNIT_PATH", REPO / ".validation-scratch" / "registration-unit"), \
+                patch.object(m, "predecessor_fence", side_effect=fence), \
+                patch.object(m.os.path, "lexists", return_value=False), \
+                patch.object(m, "exclusive", return_value={"dev": 1, "ino": 117}), \
+                patch.object(m, "command", return_value=b""):
+            m.Lifecycle.register(context)
+        self.assertEqual(events[0], "fence-acquired")
+        self.assertLess(events.index("global-published"), events.index("fence-released"))
+        self.assertEqual(context.state["phase"], "registered")
 
 class ContractTests(unittest.TestCase):
     def test_complete_schema_and_fixed_allowlists_agree(self):
@@ -1704,6 +2540,95 @@ class NativeFilesystemTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             value.mutex("register")
         self.assertFalse(value.path.exists())
+
+    @contextmanager
+    def inert_predecessor(self):
+        root = self.directory / ("predecessor-" + uuid.uuid4().hex)
+        root.mkdir(mode=0o700)
+        units = self.directory / ("units-" + uuid.uuid4().hex)
+        units.mkdir(mode=0o700)
+        source = b"isolated predecessor source; never executed\n"
+        m.exclusive(root / "controller.py", source, 0o444)
+        m.exclusive(root / "lifecycle.lock", b"", 0o600)
+        lock_meta = (root / "lifecycle.lock").stat()
+        state = PredecessorTests().state()
+        state["source_sha256"] = m.sha(source)
+        contract = {"synthetic": "inert predecessor"}
+        state["contract_sha256"] = m.sha(m.canonical(contract))
+        m.exclusive(root / "contract.json", m.canonical(contract), 0o444)
+        state["mutex_inode"] = {"dev": lock_meta.st_dev, "ino": lock_meta.st_ino}
+        m.exclusive(root / "state.json", m.canonical(state) + b"\n", 0o600)
+        observer = SimpleNamespace(unit_status=lambda unit: {
+            "LoadState": "not-found", "ActiveState": "inactive", "Job": "0", "MainPID": "0", "ControlPID": "0"})
+        global_lock = []
+
+        def reservation(absent=False):
+            m.require(bool(global_lock) != absent, "Isolated global reservation ownership mismatch")
+
+        observer.cluster_lock = reservation
+        with patch.object(m, "PREDECESSOR", root), patch.object(m, "PREDECESSOR_SOURCE", m.sha(source)), \
+                patch.object(m, "UNIT_PATH", units / m.UNIT):
+            binding = m.observe_predecessor()
+            yield root, binding, observer, global_lock
+
+    def test_actual_native_flock_blocks_competing_retry_through_global_publication(self):
+        contender = (
+            "import fcntl,os,sys\n"
+            "fd=os.open(sys.argv[1],os.O_RDONLY|os.O_NOFOLLOW)\n"
+            "try: fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)\n"
+            "except BlockingIOError: sys.exit(23)\n"
+            "os.close(fd)\n")
+        with self.inert_predecessor() as (root, binding, observer, reservation):
+            original = (root / "state.json").read_bytes()
+            with m.predecessor_fence(binding, observer, publishing=True):
+                for when in ("before-publication", "after-publication"):
+                    if when == "after-publication":
+                        reservation.append("successor-owned-UID")
+                    result = subprocess.run([sys.executable, "-I", "-B", "-c", contender,
+                                             str(root / "lifecycle.lock")], capture_output=True, timeout=30)
+                    self.assertEqual(result.returncode, 23, when + ": genuine competing flock must fail")
+            result = subprocess.run([sys.executable, "-I", "-B", "-c", contender,
+                                     str(root / "lifecycle.lock")], capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, "Flock released only after global reservation proof")
+            self.assertEqual((root / "state.json").read_bytes(), original)
+            self.assertEqual(m.observe_predecessor(), binding)
+
+    def test_actual_native_predecessor_race_and_mutex_replacement_stop_publication(self):
+        with self.inert_predecessor() as (root, binding, observer, reservation):
+            original = (root / "state.json").read_bytes()
+            with self.assertRaisesRegex(RuntimeError, "changed inside fence"):
+                with m.predecessor_fence(binding, observer, publishing=True):
+                    state = json.loads(original)
+                    state["revision"] += 1
+                    (root / "state.json").write_bytes(m.canonical(state))
+                    reservation.append("owned")
+            self.assertNotEqual((root / "state.json").read_bytes(), original, "No journal repair/adoption")
+        with self.inert_predecessor() as (root, binding, observer, reservation):
+            with self.assertRaises(RuntimeError):
+                with m.predecessor_fence(binding, observer, publishing=True):
+                    replacement = root / "replacement"
+                    m.exclusive(replacement, b"", 0o600)
+                    os.replace(replacement, root / "lifecycle.lock")
+                    reservation.append("owned")
+
+    def test_actual_native_state_change_during_flock_acquisition_never_reaches_body(self):
+        with self.inert_predecessor() as (root, binding, observer, reservation):
+            observe = m.observe_predecessor
+            calls = []
+
+            def raced_observation():
+                if calls:
+                    state = json.loads((root / "state.json").read_bytes())
+                    state["revision"] += 1
+                    (root / "state.json").write_bytes(m.canonical(state))
+                calls.append(True)
+                return observe()
+
+            with patch.object(m, "observe_predecessor", side_effect=raced_observation), \
+                    self.assertRaisesRegex(RuntimeError, "drift while acquiring"):
+                with m.predecessor_fence(binding, observer, publishing=True):
+                    self.fail("No publication after a predecessor race")
+            self.assertFalse(reservation)
 
 
 if __name__ == "__main__":

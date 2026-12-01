@@ -1,18 +1,23 @@
 """Allowlisted controller source packaging and inert, exclusive root installation.
 
 Package/manifest are local source operations. Install/validate require a separately
-accepted, root-protected Linux stage and the original controller boot. Neither
-operation imports packaged code, provisions units, performs backup, or reboots.
+accepted, root-protected Linux stage and the original controller boot. Verified
+lifecycle source supplies shared v3 contract guards and read-only preflight;
+neither operation provisions units, performs backup, or reboots.
 Interrupted installations retain their intent and residue and are never replayed.
 
 Protocol: package --repository REPO --output PACKAGE.tar produces a reproducible
-18-member bundle plus its source manifest; manifest prints fresh hashes only.
+19-member bundle plus its source manifest; manifest prints fresh hashes only.
 The operator supplies the complete immutable contract and independent current
 Linux-root acceptance. launcher prints an isolated Python argv that checks stage
 ownership, inode, boot and digest BEFORE compiling the staged bootstrap. Append
 install --package ... --package-sha256 ... --contract ... --contract-sha256 ...
 --bootstrap-sha256 ... to that argv. Install creates private source directories
 and an empty public recovery-metadata scope, not units or lifecycle grants.
+The v3 contract binds the exact completed Kindle retirement, remaining storage
+continuity and unchanged failed predecessor. Native install runs the same
+constructor-free read-only storage/host preflight as lifecycle registration
+before creating source files.
 """
 
 import argparse
@@ -30,9 +35,10 @@ import stat
 import sys
 import tarfile
 import time
+import types
 
 
-SCOPE = "827d37baf8b54f73a6ca2fdaf3045f06"
+SCOPE = "86a6eb4b864a43f38c23e22de0857245"
 NODE = "rishik-controller"
 ROOT = Path("/var/lib/node-maintenance-controller") / SCOPE
 PUBLIC = Path("/var/lib/node-maintenance-controller-public") / SCOPE
@@ -85,6 +91,7 @@ CONTRACT_FIELDS = {
     "schema", "scope_id", "node", "old_boot_id", "expected_kernel", "cluster_uid",
     "node_bindings", "plan", "plan_sha256", "source_hashes", "token_confirmation",
     "authorization", "native_acceptance", "historical_frozen_sha",
+    "storage_continuity", "predecessor",
 }
 STAT_FIELDS = {"dev", "ino", "size", "mtime_ns", "ctime_ns", "uid", "mode"}
 STAGE_LOADER = r"""
@@ -401,17 +408,34 @@ def validate_token_confirmation(contract, current, now):
     return proof
 
 
+def lifecycle_guards(contract, files):
+    name = ".github/scripts/controller-maintenance.py"
+    data = files[name]
+    require(data == source_bytes(name, data)
+            and sha(data) == contract["source_hashes"]["controller.py"]
+            == contract["source_hashes"]["bundle/" + name],
+            "Current lifecycle contract-guard source binding changed")
+    module = types.ModuleType("controller_bootstrap_verified_lifecycle_guards")
+    module.__file__ = name
+    exec(compile(data, name, "exec"), module.__dict__)
+    module.validate_storage_contract(contract["storage_continuity"])
+    module.validate_predecessor_contract(contract["predecessor"])
+    return module
+
+
 def validate_contract(contract, files, now, current_token=None):
     require(isinstance(contract, dict) and CONTRACT_FIELDS <= set(contract)
             and set(contract) <= CONTRACT_FIELDS | {"token_metadata"},
             "Unsupported controller contract field set")
     refuse_credentials(contract)
-    require(contract["schema"] == "controller-maintenance-v1"
+    require(contract["schema"] == "controller-maintenance-v3"
             and contract["scope_id"] == SCOPE and contract["node"] == NODE
             and contract["old_boot_id"] == OLD_BOOT and contract["expected_kernel"] == KERNEL,
             "Foreign controller scope/boot/kernel")
-    require(contract["authorization"] == {"decision": "authorize_controller_only_path", "scope_id": SCOPE},
-            "Controller-only authorization required")
+    require(contract["authorization"] == {
+        "decision": "authorize_exact_three_engine_contract",
+        "retirement_decision": "delete_kindle_data_and_backups", "scope_id": SCOPE},
+        "Exact three-engine and completed Kindle retirement controller authorization required")
     hashes = installed_hashes(files)
     require(contract["source_hashes"] == hashes, "Installed source/contract binding mismatch")
     acceptance = contract["native_acceptance"]
@@ -478,6 +502,7 @@ def validate_contract(contract, files, now, current_token=None):
             "Plan creation timestamp is invalid/future")
     validate_token_confirmation(contract, current_token if current_token is not None
                                 else contract["token_confirmation"]["source_stat"], now)
+    lifecycle_guards(contract, files)
     return contract
 
 
@@ -886,6 +911,7 @@ def main():
         require(hex_sha(args.contract_sha256) and sha(canonical(contract)) == args.contract_sha256,
                 "Staged contract digest changed")
         validate_contract(contract, files, time.time(), current)
+        lifecycle_guards(contract, files).readonly_preflight(contract, files)
         try:
             install_files(ROOT, files, contract, args.package_sha256, PUBLIC)
             result = validate_install(ROOT, args.contract_sha256, time.time(), token_metadata())

@@ -1547,7 +1547,7 @@ must pass genuine controller/worker gates before any future deployment.
 ## Dedicated guarded controller lifecycle (held source only)
 
 `controller-maintenance.py` is the separate controller-only OS/headless/reboot
-executor for unissued successor scope `827d37baf8b54f73a6ca2fdaf3045f06`.
+executor for distinct unissued v3 successor scope `86a6eb4b864a43f38c23e22de0857245`.
 It does not remove the
 ordinary runner's controller-selector rejection. Its only target is
 `rishik-controller`: Ubuntu 26.04, installed kernel `7.0.0-44-generic`,
@@ -1572,6 +1572,23 @@ explicit approval to persistently disable bundled `rke2-ingress-nginx` at
 this planned reboot, not another restart. There is no worker OS or RKE2
 version extension.
 
+Issued scope `827d37baf8b54f73a6ca2fdaf3045f06` subsequently passed the
+parent's 426-case native source cohort but **failed registration** at the
+original storage-snapshot equality. Its source, contract, failure journal and
+mutex remain unchanged. No owned unit or maintenance ConfigMap was published,
+and no preparation, backup, configuration, package, headless or reboot step ran.
+The user separately authorized `authorize_exact_three_engine_contract` for the
+then-unissued v2 contract. This does not reapprove, relabel or replay either older
+scope, and does not authorize volume settings or data changes.
+
+The v2 worktree/scope `edfb9a07e0894cb7b910071a31041579` is frozen unchanged.
+After the user's separate `delete_kindle_data_and_backups` authorization,
+the parent completed the exact Kindle retirement and supplied its genuine
+immutable native proof. This v3 lives in a **different worktree and scope**:
+it accepts only historical37/current36 for that exact retired UID, keeps the
+remaining Paperless/Sure two engine exceptions, and preserves every other
+guard. It neither performs deletion nor grants another retirement.
+
 **This is source implementation, not deployment or maintenance acceptance.**
 Windows tests simulate the contract/API/state transitions; they do not prove
 Linux ownership/systemd, server admission, a real snapshot/GPG/CIFS exchange,
@@ -1594,7 +1611,7 @@ it does not run it. Native `install` is exclusive and inert: it installs
 under private root0700:
 
 ```text
-/var/lib/node-maintenance-controller/827d37baf8b54f73a6ca2fdaf3045f06
+/var/lib/node-maintenance-controller/86a6eb4b864a43f38c23e22de0857245
 ```
 
 All source/contract files are root0444. The installer records exact source
@@ -1608,7 +1625,7 @@ installation acceptance.
 The immutable `contract.json` has exactly these required keys (only
 `token_metadata` may additionally appear):
 
-- `schema: "controller-maintenance-v1"`, `scope_id`, `node`, `old_boot_id`,
+- `schema: "controller-maintenance-v3"`, `scope_id`, `node`, `old_boot_id`,
   `expected_kernel`, and `cluster_uid`.
 - `node_bindings`: all three names mapped to `{uid, boot_id, source_version}`;
   optional `kernel` must match the original binding.
@@ -1631,7 +1648,10 @@ The immutable `contract.json` has exactly these required keys (only
 - `plan_sha256`: SHA256 of compact, sorted-key canonical JSON of `plan`.
   The lifecycle `--contract-sha256` similarly hashes canonical JSON of the
   complete contract, **not** its newline-terminated file bytes.
-- `authorization: {decision: "authorize_controller_only_path", scope_id: <scope>}`.
+- `authorization: {decision: "authorize_exact_three_engine_contract",
+  retirement_decision: "delete_kindle_data_and_backups", scope_id: <new-scope>}`.
+  These retain the two actual user decisions, not an invented new answer.
+  V1/v2 schema, missing/extra authority and historical scopes are refused.
 - `native_acceptance: {source_hashes_sha256, accepted: true,
   platform: "linux-root", zero_skips: true, receipt_sha256}`.
   `source_hashes_sha256` hashes canonical JSON of `source_hashes`. The
@@ -1640,6 +1660,11 @@ The immutable `contract.json` has exactly these required keys (only
 - `historical_frozen_sha: {original_state_sha256, restoration_state_sha256}`
   for the original failed worker1 journal and genuine separate restoration
   journal. Neither is ever written by this lifecycle.
+- `storage_continuity`: the exact-retirement, historical37/current36 contract described
+  below; original approval/storage digest, pinned native proof digests,
+  genuine fresh snapshot and exact historical/current boolean/hash pairs.
+- `predecessor`: the fresh metadata-only binding of failed827 described
+  below. It is not a terminal-state rewrite or revocation receipt.
 - `token_confirmation: {method: "operator-private-decrypt-exact-source-match",
   confirmed: true, source_stat: {dev, ino, size, mtime_ns, ctime_ns, uid, mode},
   confirmed_epoch}`. Metadata must equal a fresh protected token **stat**;
@@ -1673,6 +1698,181 @@ historical journals and storage settings are unchanged. Dedicated health
 does not pass pending downtime reviews or probe-skip arguments. Validate the
 resulting complete contract against the original raw policy.
 
+### Exact retirement, two-engine continuity and constructor-free preflight
+
+The old snapshot includes engine `disableFrontend` in its immutable spec hash.
+Two genuine native proofs established that the only discrepancies among the
+37 volumes were that boolean on exactly these engines; inverting only that
+field reproduced each entire historical engine-spec digest. This table is
+historical evidence: its **first row is now retired**, not a v3 engine exception.
+
+| Volume (engine name is the volume plus `-e-0`) | Volume UID | Engine UID |
+| --- | --- | --- |
+| `pvc-1dc711b9-a2ab-4028-9040-6aa54a560edd` | `242d7d7e-569d-4b5c-8557-c275ebfdd61e` | `2802b290-98d3-43cf-aa61-e995fe28332d` |
+| `pvc-c1a6bba8-26a1-429d-8525-1ad53d754dd7` | `4ea7f654-4bb2-4588-9b9e-7cbad998cf17` | `12616af6-5eb5-439b-98a8-47dc0b0e13a7` |
+| `pvc-c200e7ff-e182-45e6-9523-c2fac869df7c` | `67997536-3b42-45bf-9ed6-d471ba2e496c` | `c083cf71-46b8-40fc-bd9e-730eda76a639` |
+
+Pinned Longhorn v1.12.1 controller blob
+`86362bd07c5163b1871bf9ffd5fad1f66bf54831` copies frontend state during native
+attachment lifecycle. Managed-field records are consistent with
+`longhorn-manager` updates, **not definitive writer attribution**. Neither
+that interpretation nor a test result alone grants a storage exception.
+
+The required `storage_continuity` keys are:
+
+- `schema: "controller-storage-continuity-v3"`.
+- `historical_plan_sha256`: original complete approval
+  `03d927b8e8c5d247ac177252024cb1bdf33daccb33d8c0ae12f0f9edc3463213`;
+  `historical_storage_sha256`: canonical digest of that unchanged plan's
+  `storage` array.
+- `proof_sha256`: exactly `inventory_delta`, `single_field`, `dormant_context`
+  and `field_ownership`, at the four full digests pinned in `STORAGE_PROOFS`.
+  `native_controller_blob` is the exact public blob above.
+- `fresh_storage`: a genuine current, ordered 36-volume snapshot in the
+  **unchanged historical snapshot schema**, including every UID, engine,
+  replica directory/spec, attachment and volume binding. Its names must equal
+  the immutable original37 minus **only** the exact retired Kindle volume.
+- `engine_pairs`: exactly two rows, Paperless media and Sure encrypted recovery,
+  with `volume_name`, `volume_uid`,
+  `engine_name`, `engine_uid`, `historical_spec_sha256`,
+  `current_spec_sha256`, `historical_disable_frontend` and
+  `current_disable_frontend`. Both flags must be actual booleans and opposite;
+  complete digest witnesses must establish that *only* this field differs.
+- `retirement`: exactly the `RETIREMENT_BINDING` object. Its
+  `schema` is `controller-exact-kindle-retirement-v1`; its `directory` is
+  `/var/lib/node-maintenance-kindle-retirement/retirement-v3-r1`, and its
+  five digests are:
+
+  | Field | SHA256 |
+  | --- | --- |
+  | `source_sha256` | `6edb406b7f6523644fbd62a5fdd106fa7c60d57b1d8d03c59139046145d1368a` |
+  | `intent_sha256` (raw) | `e3d1364573c85fd77b0ae1c457b9c70224b8e9570d1dae6e186b2536c655b334` |
+  | `intent_canonical_sha256` | `3cc312f40af63d75c7a414ac1aff50bc0927d5950111c2dffd28b06f7a1f0671` |
+  | `proof_sha256` | `34a6ef18ffb1f9a9bde8e69c111d17f79db2a8280b027d3ecd0c8870c7eb92c6` |
+  | `journal_sha256` | `9affd417bbd4343fd38c4f7f665bba97ad93bcb7bbbb509a2fc2b2a1cc3d65fa` |
+
+  Intent canonicalization is the **original retirement actor's** sorted JSON
+  with default separators, without a newline; it is not the controller's
+  compact canonical JSON. Raw bytes are independently pinned.
+
+At every storage gate protected root-owned reads authenticate the existing
+`actor.py` (0444), `intent.json`, `final-proof.json` and `journal.jsonl`
+(0600), without changing them. The original Kindle volume UID, attachment,
+one engine and both replica names/UIDs/nodes/data directories must match
+that exact intent. Only the exact retired PVC/PV UID pair may be absent from
+original claim/migration checks; all other claim/encryption digests remain exact.
+
+Fresh all-namespace API observations reject any retired volume, engine,
+replica, attachment, snapshot, backup, BackupVolume, PVC/PV, CSI attachment,
+orphan or active consumer. The authenticated actor is compiled without
+bytecode publication; **only its read-only `Native` observer** is constructed,
+never `Actor`, its journal/CLI, mutation or completion dispatcher. Its
+`Native.backend` uses the pinned native client, original ready manager/image
+and credentialless NFS target, and only native backup enumeration.
+The retired volume must be absent immediately before and after that backend
+observation. Fresh backend names must equal all36 current volumes, with no
+Kindle volume/backups/orphans. The current backend receipt has a bounded
+180-second observation age; old proof timestamps never satisfy it.
+
+The accepted worker directory-absence receipts remain **historical facts at
+retirement completion**, checked against their original node/boot/device/inode
+and original completion interval. They are never re-timestamped, invoked as
+current worker filesystem observations, or presented as perpetual physical
+absence. This lifecycle adds no worker SSH, root filesystem probe, deletion
+or data-repair authority. Any new claim of current physical absence needs a
+new genuine worker observation by the live operator.
+
+At every gate each approved engine may have only its explicitly bound
+historical/current hash-and-boolean pair. It must remain detached, stopped,
+without a node/active endpoint or attachment ticket, with exactly two healthy
+stopped copies on the original distinct workers and no active all-namespace
+PVC consumer (including Pending/terminating Pods). Completed forensic Pods
+are not deleted. Every other historical binding remains exact; extra, missing,
+orphaned, replaced or duplicate storage objects fail. No other retirement,
+missing-volume/count waiver or synthetic reconstruction of an old plan is
+accepted. V2's original37 and three-engine contract is not reissued as v3.
+
+The successor runs the source-reviewed remainder of original `cold_storage`
+without its faulty all-or-nothing equality: physical disks/reservation,
+snapshot attachment/deletion holds, PVC/PV/encryption-reference digests,
+quarantine preservation and strict two-copy health. It preserves all existing
+37-controller/10-PDB, HA, migration, native manager/PDB, current full health,
+HTTPS, Plex and Traefik guards. The continuity check is repeated at the end of
+historical full health, followed by frozen-journal checks. The old plan and
+actual API inventories are never patched, normalized or passed back under a
+different approval. Hash projections are witnesses only, not synthetic API
+observations. Ordinary shared/worker source remains unchanged.
+
+New public module APIs (not new lifecycle CLI operations):
+
+```python
+validate_storage_contract(value)        # pure field validation; no native I/O
+validate_predecessor_contract(value)    # pure field validation; no native I/O
+historical_readonly()                   # authenticated old, readonly coordinator, original state
+observe_storage_continuity()            # genuine new storage_continuity field; not authorization
+observe_predecessor()                   # genuine new predecessor field; no journal write
+readonly_preflight(contract, files)     # native read-only full health before installation
+retirement_evidence(binding)            # immutable historical intent/proof, no freshness relabelling
+retirement_backend(intent)              # pinned read-only native backend, no Actor/CLI
+```
+
+`files` is the exact 19-member mapping of repository-relative source names to
+canonical LF bytes already authenticated by the bootstrap. The bootstrap
+descriptor-verifies/compiles the bound lifecycle source, invokes both **actual**
+pure validators, and its native `install` calls `readonly_preflight` **before**
+creating a scope directory or source-install intent. Explicit isolated
+filesystem test entry points do not pretend to be native preflight.
+
+The preflight constructs only a read-only `SimpleNamespace` context and binds
+the same `Lifecycle.health` implementation used by registration/execution.
+It performs current full health, host/GRUB and planned NGINX-startup checks.
+The original c47 observer sources, complete approval, policy, cluster and
+native client are authenticated without `load_runtime`, `Lifecycle`,
+`Coordinator`, `Journal`, a clock constructor or any writer. Only six actual
+c47 coordinator observer methods are bound; future parallel-runner methods
+are not assumed to exist. Historical APIs expose only GET helpers; current
+health additionally retains its **existing exact** gluetun `healthcheck`
+exec and the exact authenticated retirement backend enumerator, never
+general exec or a maintenance dispatcher. The existing historical actor is
+not added to the fixed 19-member payload or copied/reinstalled. No source cache,
+snapshot, journal, ConfigMap or unit is published by preflight.
+
+The returned preflight receipt has schema `controller-readonly-preflight-v3`,
+the scope/contract digest, `read_only: true`, full `health`, and
+`lifecycle_constructed`, `runtime_loaded`, `attempt_accepted` all false.
+It is observation, not installation/maintenance or backup acceptance.
+
+### Failed827 retry fence without history changes
+
+`predecessor` has exactly `scope_id`, `source_sha256`, `contract_sha256`,
+`state_sha256` (raw bytes), `state_canonical_sha256`, `mutex_inode`,
+`state_stat`, and `root_inode`. The inode objects are `{dev, ino}`;
+`state_stat` is `{dev, ino, uid, mode, size, mtime_ns, ctime_ns}`, excluding
+atime. The source must be issued827's exact
+`2b03c3d4758319b07307a18e5a54d9e8387daaf29e03ec8f57d6b777e60e3e85`.
+The pure `predecessor_observation(raw, mutex, state_meta, root_meta)`
+projects a strict failed-registration boundary; `observe_predecessor`
+acquires protected fresh bytes/metadata and checks the immutable old contract.
+The operator must use the **fresh actual** state digest, not a guessed value.
+
+The initial `registration-intent` failure remains manually retryable; it is
+not revoked merely because its owned unit and global ConfigMap are absent.
+The successor opens the **existing** inode-bound827 mutex read-only and
+holds a real exclusive nonblocking flock throughout registration, through
+publication and verification of its own global ConfigMap UID. It checks
+exact predecessor raw/canonical state, metadata, source and contract, absent
+unit/no process/job and absent global reservation before/after acquisition.
+Before release it checks unchanged predecessor state and its own global
+ownership. Once released, an old retry encounters the global lock before
+publishing any old unit. Source-bound successor boot invocation remains
+postboot-phase/UID-ownership guarded.
+
+No predecessor file is created, deleted, adopted, replayed or rewritten.
+There is deliberately no invented preregistration cleanup operation:
+`cleanup` concerns the owned postboot canary and `verify-retired` requires
+genuine completed maintenance. Failed827 stays unchanged inert, not falsely
+reported as completed or retired.
+
 ### Lifecycle CLI and irreversible boundaries
 
 After **separate genuine current native acceptance and installation**, the
@@ -1686,7 +1886,8 @@ operations: register | verify-prepare | backup | execute | postboot | cleanup | 
 This documents the future interface, not an instruction to execute it now.
 The required ordering is:
 
-1. `register`: fresh full health/host/source/GRUB checks, exclusive publication
+1. `register`: acquire the predecessor retry fence, repeat fresh full
+   health/host/source/GRUB checks, exclusive publication
    of an **inert disabled** source/inode-bound postboot oneshot, and server
    admission/exclusive creation of the UID-owned maintenance ConfigMap.
    No host package/headless operation or reboot occurs here.
@@ -1861,7 +2062,35 @@ observer/host status implementations and all consumers remain unchanged.
 The independent Plex repair is not global indexed-media acceptance: the
 separate mode000/ambiguous indexed parts remain outside this controller scope.
 
-Local Windows validation of the dedicated lifecycle is **83 cases,
+Current v3 local Windows validation of the dedicated lifecycle is **117 cases,
+102 passed, 15 genuine native skips**. Together with bootstrap (39) and
+encrypted recovery (11), the focused cohort is **167 cases, 133 passed,
+34 native skips**. Focused regressions cover the original rejection versus
+new exact-retirement/two-engine acceptance, unchanged inventories/plans, every retained cold
+guard, forbidden UID/spec/directory/volume/engine/boolean/proof drift,
+active frontend/ticket/consumer refusal, constructor-free historical loading,
+identical preinstall full-health execution and registration's fence lifetime.
+Retirement cases exercise actual evidence authentication, stale/reappearing
+native backends, backend observation races, forged/missing/widened proofs,
+exact historical retired identities and all current resource/consumer
+reappearances. Protocol fixtures use only synthetic metadata/project-local
+paths, never private installed artifacts or fabricated native acceptance.
+Frozen v2 remains 105 lifecycle cases (90 pass/15 skips), and its original
+152-case combined cohort (118 pass/34 skips) is not relabelled as v3 acceptance.
+
+The three additional Linux-root filesystem cases use **only unique
+project-local fixture roots** and real existing-inode flock operations.
+A separate bounded Python process attempts the same inode lock both before
+and after a simulated global publication and must genuinely receive
+`BlockingIOError`; it can acquire the lock only after the parent releases it.
+Other cases replace the mutex or change state during acquisition/inside the
+fence and must stop without adopting/repairing state. They invoke no installed
+controller path, systemd operation, cluster API, GPG, root service or node
+operation. The global publication/status boundary is explicitly simulated;
+the Linux ownership, descriptor/inode and cross-process flock behavior is
+not. Windows skips these rather than fabricating their acceptance.
+
+Historical issued827 v5 Windows validation was **83 cases,
 71 passed, 12 skipped**: one actual POSIX shell-signal case, ten actual
 isolated Linux-root ownership/inode/flock/fsync cases and one genuine
 Linux-root systemd observation. No permission mocks
@@ -1897,9 +2126,10 @@ on local fixtures. Only the separate SSH Job observation reaches the actual
 systemd manager. Based on the parent's subsequent 408-case acceptance,
 the earlier environment-only updated aggregate was 411 cases. Its genuinely
 accepted source fixture failed the real argv-format preinstall gate and
-remains unchanged historical evidence. The current planned-startup source
-aggregate is expected to be **426 cases** (fifteen additional focused cases,
-including the one-tick quantization and protected-read-size regressions).
+remains unchanged historical evidence. The prior v5 planned-startup source
+aggregate was **426 cases** (fifteen additional focused cases, including
+the one-tick quantization and protected-read-size regressions); its subsequent
+native acceptance does not cover this v2 contract or retry fence.
 The prior v4 source fixture failed the genuine early boot-ID read gate;
 its package/failure remain historical and no 423-case native suite ran.
 The prior v3

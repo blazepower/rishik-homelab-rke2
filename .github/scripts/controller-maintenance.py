@@ -3,6 +3,7 @@
 
 import argparse
 import copy
+from contextlib import contextmanager
 import hashlib
 import importlib.util
 import json
@@ -14,10 +15,12 @@ import re
 import socket
 import stat
 import subprocess
+import sys
 import time
+from types import MethodType, SimpleNamespace
 
 
-SCOPE = "827d37baf8b54f73a6ca2fdaf3045f06"
+SCOPE = "86a6eb4b864a43f38c23e22de0857245"
 NODE = "rishik-controller"
 OLD_BOOT = "565fa086-99fe-45f7-9236-fc96a644625d"
 KERNEL = "7.0.0-44-generic"
@@ -59,6 +62,42 @@ RESTORATION = Path("/var/lib/node-maintenance-worker1-guarded-recovery/8d92fdbef
 PROBE = Path("/var/lib/node-maintenance-worker1-external-closure/8d92fdbef1e84fc9ad74a6ec39dd076a/probe.py")
 PROBE_SHA = "c802fd8eb44c370023a6791eda25eb39ebde4815ad7975ab99e9a9e3566c62c1"
 RESTORATION_SHA = "54f35f7c8b1dc04d08d1e5d35f758e20fcf539d75f19fdea3d60e95a6aa2f3e2"
+PREDECESSOR_SCOPE = "827d37baf8b54f73a6ca2fdaf3045f06"
+PREDECESSOR = ROOT.parent / PREDECESSOR_SCOPE
+PREDECESSOR_SOURCE = "2b03c3d4758319b07307a18e5a54d9e8387daaf29e03ec8f57d6b777e60e3e85"
+HISTORICAL_APPROVAL = "03d927b8e8c5d247ac177252024cb1bdf33daccb33d8c0ae12f0f9edc3463213"
+HISTORICAL_SOURCES = {
+    ".github/scripts/node-maintenance-cold.py": "02ff21cd5daf03eabf8438ab4cd766cb90c9a97329e4e4df5559e5e7952283a2",
+    ".github/scripts/node-maintenance.py": "42a2402052d1de0d836915ee68400063c98c4fc90fb69e95d86c4f9bdf5a772b",
+    ".github/scripts/node-maintenance-host.py": HOST_SHA,
+    "node-config/maintenance/policy.json": "96b2c833c555060ba377b33035bf29482a2cf99522c6dd4f7b53463341579c3c",
+}
+STORAGE_PROOFS = {
+    "inventory_delta": "99d69e7891460d36ebe6c2c6a6a5cb25c5603fb0fda2fde305b4a645c563f4ce",
+    "single_field": "67d4039d981fba6a5435db557380c68ec2ab4706c493b60b4ec5ce89018466a6",
+    "dormant_context": "c9b3b020ede2e0218ca01ccf1abe4b8fd4bc3a4dae41266678be8f6af3e4cac7",
+    "field_ownership": "fd281bf315f79a37c01b04cf324a74b8345e6b005e4d2af0d7a40ea4a245c25d",
+}
+LONGHORN_CONTROLLER_BLOB = "86362bd07c5163b1871bf9ffd5fad1f66bf54831"
+RETIRED_VOLUME = "pvc-1dc711b9-a2ab-4028-9040-6aa54a560edd"
+RETIREMENT = Path("/var/lib/node-maintenance-kindle-retirement/retirement-v3-r1")
+RETIREMENT_BINDING = {
+    "schema": "controller-exact-kindle-retirement-v1",
+    "directory": "/var/lib/node-maintenance-kindle-retirement/retirement-v3-r1",
+    "source_sha256": "6edb406b7f6523644fbd62a5fdd106fa7c60d57b1d8d03c59139046145d1368a",
+    "intent_sha256": "e3d1364573c85fd77b0ae1c457b9c70224b8e9570d1dae6e186b2536c655b334",
+    "intent_canonical_sha256": "3cc312f40af63d75c7a414ac1aff50bc0927d5950111c2dffd28b06f7a1f0671",
+    "proof_sha256": "34a6ef18ffb1f9a9bde8e69c111d17f79db2a8280b027d3ecd0c8870c7eb92c6",
+    "journal_sha256": "9affd417bbd4343fd38c4f7f665bba97ad93bcb7bbbb509a2fc2b2a1cc3d65fa",
+}
+ENGINE_EXCEPTIONS = {
+    "pvc-c1a6bba8-26a1-429d-8525-1ad53d754dd7": (
+        "4ea7f654-4bb2-4588-9b9e-7cbad998cf17", "12616af6-5eb5-439b-98a8-47dc0b0e13a7"),
+    "pvc-c200e7ff-e182-45e6-9523-c2fac869df7c": (
+        "67997536-3b42-45bf-9ed6-d471ba2e496c", "c083cf71-46b8-40fc-bd9e-730eda76a639"),
+}
+STORAGE_RESOURCES = ("volumes.longhorn.io", "engines.longhorn.io", "replicas.longhorn.io",
+                     "volumeattachments.longhorn.io")
 IMAGE = ("docker.io/library/postgres:18-alpine@sha256:"
          "123b17998ccaf47e53b502e8c6a1e79afd8f579c6f3eec83c563da026f957395")
 PRIORITY_UID = "131bd160-7d63-4467-b0d0-9d6062d83902"
@@ -90,7 +129,7 @@ SOURCE_NAMES = {"controller.py", "recovery.py", "host.py"} | {"bundle/" + p for 
 CONTRACT_FIELDS = {
     "schema", "scope_id", "node", "old_boot_id", "expected_kernel", "cluster_uid", "node_bindings",
     "plan", "plan_sha256", "source_hashes", "token_confirmation", "authorization",
-    "native_acceptance", "historical_frozen_sha",
+    "native_acceptance", "historical_frozen_sha", "storage_continuity", "predecessor",
 }
 PLAN_FIELDS = {
     "created_epoch", "cluster_uid", "policy_sha256", "runner_sha256", "host_sha256",
@@ -583,7 +622,12 @@ def module(path, expected, name):
     require(sha(data) == expected, "Immutable helper changed")
     spec = importlib.util.spec_from_file_location(name, path)
     value = importlib.util.module_from_spec(spec)
-    exec(compile(data, str(path), "exec"), value.__dict__)
+    bytecode = sys.dont_write_bytecode
+    try:
+        sys.dont_write_bytecode = True
+        exec(compile(data, str(path), "exec"), value.__dict__)
+    finally:
+        sys.dont_write_bytecode = bytecode
     return value
 
 
@@ -617,6 +661,425 @@ def plex_readiness_review(policy, reviews):
             and all(isinstance(row[k], str) and row[k] for k in ("pod_uid", "controller_uid", "revision"))
             and type(row["controller_generation"]) is int and row["controller_generation"] > 0,
             "Observational Plex identity/source/readiness binding changed")
+
+
+def named_storage(rows):
+    require(isinstance(rows, list) and all(isinstance(row, dict) and isinstance(row.get("name"), str)
+                                         and row["name"] for row in rows), "Malformed storage rows")
+    result = {row["name"]: row for row in rows}
+    require(len(result) == len(rows), "Duplicate storage identity")
+    return result
+
+
+def validate_storage_contract(value):
+    require(set(value) == {"schema", "historical_plan_sha256", "historical_storage_sha256",
+                           "proof_sha256", "native_controller_blob", "fresh_storage", "engine_pairs",
+                           "retirement"}
+            and value["schema"] == "controller-storage-continuity-v3"
+            and value["historical_plan_sha256"] == HISTORICAL_APPROVAL
+            and hash_value(value["historical_storage_sha256"])
+            and value["proof_sha256"] == STORAGE_PROOFS
+            and value["native_controller_blob"] == LONGHORN_CONTROLLER_BLOB,
+            "Unapproved storage continuity/proof binding")
+    require(value["retirement"] == RETIREMENT_BINDING, "Exact immutable Kindle retirement proof/intent required")
+    volumes = named_storage(value["fresh_storage"])
+    require(len(volumes) == 36 and RETIRED_VOLUME not in volumes and list(volumes) == sorted(volumes),
+            "Exact ordered 36-volume post-Kindle storage binding")
+    for row in volumes.values():
+        require(set(row) == {"name", "uid", "spec_sha256", "attachment_uid", "attachment_spec_sha256",
+                             "replicas", "engines"}
+                and all(isinstance(row[key], str) and row[key] for key in ("uid", "attachment_uid"))
+                and all(hash_value(row[key]) for key in ("spec_sha256", "attachment_spec_sha256")),
+                "Incomplete fresh volume binding")
+        for kind, fields in (("replicas", {"name", "uid", "node", "data_directory", "spec_sha256"}),
+                             ("engines", {"name", "uid", "spec_sha256"})):
+            children = named_storage(row[kind])
+            require(children and list(children) == sorted(children), "Missing/unordered storage children")
+            for child in children.values():
+                require(set(child) == fields and hash_value(child["spec_sha256"])
+                        and all(isinstance(child[key], str) and child[key]
+                                for key in fields - {"spec_sha256"}), "Incomplete fresh child binding")
+    pairs = value["engine_pairs"]
+    require(isinstance(pairs, list) and len(pairs) == 2
+            and {row.get("volume_name") for row in pairs} == set(ENGINE_EXCEPTIONS),
+            "Exactly the two remaining approved engines required")
+    for pair in pairs:
+        require(set(pair) == {"volume_name", "volume_uid", "engine_name", "engine_uid",
+                              "historical_spec_sha256", "current_spec_sha256",
+                              "historical_disable_frontend", "current_disable_frontend"},
+                "Unsupported engine continuity field")
+        name = pair["volume_name"]
+        volume_uid, engine_uid = ENGINE_EXCEPTIONS[name]
+        require(pair["volume_uid"] == volume_uid and pair["engine_uid"] == engine_uid
+                and pair["engine_name"] == name + "-e-0"
+                and type(pair["historical_disable_frontend"]) is bool
+                and type(pair["current_disable_frontend"]) is bool
+                and pair["historical_disable_frontend"] is not pair["current_disable_frontend"]
+                and all(hash_value(pair[key]) for key in ("historical_spec_sha256", "current_spec_sha256"))
+                and pair["historical_spec_sha256"] != pair["current_spec_sha256"],
+                "Unapproved engine identity/boolean pair")
+        row = volumes.get(name)
+        require(row is not None and row["uid"] == volume_uid
+                and row["engines"] == [{"name": pair["engine_name"], "uid": engine_uid,
+                                       "spec_sha256": pair["current_spec_sha256"]}],
+                "Fresh snapshot does not contain the exact approved engine")
+    return value
+
+
+def validate_predecessor_contract(value):
+    require(set(value) == {"scope_id", "source_sha256", "contract_sha256", "state_sha256",
+                           "state_canonical_sha256", "mutex_inode", "state_stat", "root_inode"}
+            and value["scope_id"] == PREDECESSOR_SCOPE and value["source_sha256"] == PREDECESSOR_SOURCE
+            and all(hash_value(value[key]) for key in
+                    ("contract_sha256", "state_sha256", "state_canonical_sha256")),
+            "Exact inert predecessor binding required")
+    for key in ("mutex_inode", "root_inode"):
+        require(set(value[key]) == {"dev", "ino"} and
+                all(type(n) is int and n >= 0 for n in value[key].values())
+                and value[key]["ino"] > 0, "Invalid predecessor inode")
+    meta = value["state_stat"]
+    require(set(meta) == {"dev", "ino", "uid", "mode", "size", "mtime_ns", "ctime_ns"}
+            and all(type(n) is int and n >= 0 for n in meta.values())
+            and meta["uid"] == 0 and meta["mode"] == 0o600 and meta["ino"] > 0 and meta["size"] > 0,
+            "Invalid protected predecessor state metadata")
+    return value
+
+
+def predecessor_observation(raw, mutex, state_meta, root_meta):
+    """Pure metadata projection; callers obtain a new binding without executing old code."""
+    state = json.loads(raw)
+    require(set(state) == {"scope_id", "contract_sha256", "source_sha256", "phase", "revision",
+                           "started_epoch", "last_epoch", "deadline_epoch", "completed",
+                           "mutex_inode", "failure"}
+            and state["phase"] == "registration-intent" and state["completed"] is False
+            and state["deadline_epoch"] is None and type(state["revision"]) is int and state["revision"] > 0
+            and epoch(state["started_epoch"]) and epoch(state["last_epoch"])
+            and state["last_epoch"] >= state["started_epoch"]
+            and state["mutex_inode"] == {"dev": mutex.st_dev, "ino": mutex.st_ino},
+            "Predecessor is not the unchanged failed preregistration boundary")
+    failure = state["failure"]
+    require(set(failure) == {"operation", "type", "captured_epoch", "phase"}
+            and failure["operation"] == "register" and failure["type"] == "RuntimeError"
+            and failure["phase"] == "registration-intent"
+            and epoch(failure["captured_epoch"])
+            and state["started_epoch"] <= failure["captured_epoch"] <= state["last_epoch"],
+            "Predecessor failure boundary changed")
+    result = {"scope_id": state["scope_id"], "source_sha256": state["source_sha256"],
+              "contract_sha256": state["contract_sha256"], "state_sha256": sha(raw),
+              "state_canonical_sha256": sha(canonical(state)), "mutex_inode": state["mutex_inode"],
+              "state_stat": protected_metadata(state_meta),
+              "root_inode": {"dev": root_meta.st_dev, "ino": root_meta.st_ino}}
+    return validate_predecessor_contract(result)
+
+
+def observe_predecessor():
+    root = checked(PREDECESSOR, 0o700, directory=True)
+    checked(PREDECESSOR.parent, 0o700, directory=True)
+    mutex = checked(PREDECESSOR / "lifecycle.lock", 0o600)
+    state_path = PREDECESSOR / "state.json"
+    before = checked(state_path, 0o600)
+    raw = read(state_path, 0o600)
+    require(protected_metadata(before) == protected_metadata(checked(state_path, 0o600))
+            and same_inode(root, checked(PREDECESSOR, 0o700, directory=True))
+            and same_inode(mutex, checked(PREDECESSOR / "lifecycle.lock", 0o600))
+            and not os.path.lexists(PREDECESSOR / "state.next.json")
+            and file_sha(PREDECESSOR / "controller.py", 0o444) == PREDECESSOR_SOURCE,
+            "Predecessor changed/uncertain publication")
+    result = predecessor_observation(raw, mutex, before, root)
+    require(sha(canonical(json.loads(read(PREDECESSOR / "contract.json")))) == result["contract_sha256"],
+            "Predecessor immutable contract changed")
+    return result
+
+
+def predecessor_idle(observer):
+    unit = "node-maintenance-controller-" + PREDECESSOR_SCOPE + ".service"
+    require(not os.path.lexists(UNIT_PATH.parent / unit), "Predecessor unit publication exists")
+    native = observer.unit_status(unit)
+    require(native["LoadState"] == "not-found" and native["ActiveState"] == "inactive"
+            and native["Job"] == "0" and native["MainPID"] == native["ControlPID"] == "0",
+            "Predecessor unit/process/job exists")
+
+
+@contextmanager
+def predecessor_fence(binding, observer, publishing=False):
+    import fcntl
+
+    validate_predecessor_contract(binding)
+    require(observe_predecessor() == binding, "Predecessor drift before fence")
+    predecessor_idle(observer)
+    observer.cluster_lock(absent=True)
+    path = PREDECESSOR / "lifecycle.lock"
+    # Never create or rewrite the predecessor mutex or journal.
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb", buffering=0) as stream:
+        require({"dev": os.fstat(stream.fileno()).st_dev, "ino": os.fstat(stream.fileno()).st_ino}
+                == binding["mutex_inode"], "Predecessor mutex replaced before fence")
+        fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        require(observe_predecessor() == binding, "Predecessor drift while acquiring fence")
+        predecessor_idle(observer)
+        observer.cluster_lock(absent=True)
+        yield
+        require(observe_predecessor() == binding, "Predecessor changed inside fence")
+        predecessor_idle(observer)
+        observer.cluster_lock(absent=not publishing)
+
+
+def retirement_evidence(binding):
+    """Authenticate completed historical facts, never relabel old worker receipts as fresh."""
+    require(binding == RETIREMENT_BINDING, "Exact immutable Kindle retirement proof/intent required")
+    for path in (RETIREMENT, *RETIREMENT.parents):
+        info = path.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not stat.S_IMODE(info.st_mode) & 0o022,
+                "Unprotected retirement evidence ancestor")
+    raw_intent = read(RETIREMENT / "intent.json", 0o600)
+    raw_proof = read(RETIREMENT / "final-proof.json", 0o600)
+    require(sha(raw_intent) == binding["intent_sha256"] and sha(raw_proof) == binding["proof_sha256"]
+            and file_sha(RETIREMENT / "journal.jsonl", 0o600) == binding["journal_sha256"]
+            and sha(read(RETIREMENT / "actor.py")) == binding["source_sha256"],
+            "Immutable retirement proof/intent/journal/source changed")
+    intent, proof = json.loads(raw_intent), json.loads(raw_proof)
+    require(sha(json.dumps(intent, sort_keys=True).encode()) == binding["intent_canonical_sha256"]
+            and intent["schema"] == "kindle-retirement-intent-v3"
+            and intent["authorization"] == "delete_kindle_data_and_backups"
+            and intent["source_sha256"] == proof["source_sha256"] == binding["source_sha256"]
+            and proof["schema"] == "kindle-retirement-complete-v3"
+            and proof["intent_sha256"] == binding["intent_canonical_sha256"]
+            and proof["journal_sha256"] == binding["journal_sha256"]
+            and proof["volume"] == RETIRED_VOLUME and len(intent["actions"]) == 19
+            and len(intent["inventory"]["backups"]) == 14
+            and all(proof[key] is True for key in
+                    ("native_storage_objects_absent", "backend_volume_absent", "native_orphans_absent"))
+            and proof["actor_requested_shared_NAS_or_other_volume_deletion"] is False,
+            "Retirement evidence does not prove the authorized finite deletion")
+    before = {row["node"]: row for row in intent["worker_proofs"]}
+    after = {row["node"]: row for row in proof["physical_absence"]}
+    require(len(intent["worker_proofs"]) == len(proof["physical_absence"]) == 2
+            and before.keys() == after.keys() == WORKER_BOOTS.keys(),
+            "Both original worker retirement proofs required")
+    for node, previous in before.items():
+        actual = after[node]
+        require(actual["schema"] == "kindle-replica-directory-absent-v1" and actual["uid"] == 0
+                and actual["boot_id"] == previous["boot_id"] == WORKER_BOOTS[node]
+                and actual["source_sha256"] == binding["source_sha256"]
+                and actual["intent_sha256"] == binding["intent_canonical_sha256"]
+                and actual["path"] == previous["path"] and actual["replica_uid"] == previous["replica_uid"]
+                and actual["original_device"] == previous["device"]
+                and actual["original_inode"] == previous["inode"]
+                and actual["exists"] is False and actual["matching_volume_directory_names"] == []
+                and actual["data_read"] is False and actual["data_changed"] is False
+                and 0 <= proof["native_epoch"] - actual["native_epoch"] <= 180,
+                "Historical worker absence is not bound to accepted retirement completion")
+    return intent, proof
+
+
+def retirement_backend(intent):
+    """Only the pinned actor's read-only Native observer, never Actor, state or CLI."""
+    path = RETIREMENT / "actor.py"
+    data = read(path)
+    require(sha(data) == RETIREMENT_BINDING["source_sha256"], "Retirement backend observer source changed")
+    observer = compiled_source(data, path, "controller_retirement_backend_readonly")
+    native = observer.Native()
+    require(native.get("volumes.longhorn.io", "storage", RETIRED_VOLUME) is None,
+            "Retired Kindle volume reappeared before backend observation")
+    result = native.backend(intent["backend"])
+    require(native.get("volumes.longhorn.io", "storage", RETIRED_VOLUME) is None,
+            "Retired Kindle volume reappeared during backend observation")
+    require(sha(read(path)) == RETIREMENT_BINDING["source_sha256"],
+            "Retirement backend observer changed during native observation")
+    return result
+
+
+def retired_storage_binding(row, intent):
+    inv = intent["inventory"]
+    require(row["name"] == inv["volume"]["name"] == RETIRED_VOLUME
+            and row["uid"] == inv["volume"]["uid"] == "242d7d7e-569d-4b5c-8557-c275ebfdd61e"
+            and inv["volume"]["size"] == "104857600"
+            and row["attachment_uid"] == inv["attachment"]["uid"]
+            and [(r["name"], r["uid"]) for r in row["engines"]] ==
+            sorted((r["name"], r["uid"]) for r in inv["engines"])
+            and len(row["engines"]) == 1 and len(row["replicas"]) == 2
+            and [(r["name"], r["uid"], r["node"], r["data_directory"]) for r in row["replicas"]] ==
+            sorted((r["name"], r["uid"], r["nodeID"], r["dataDirectoryName"]) for r in inv["replicas"]),
+            "Historical Kindle identity/replica-directory does not match immutable retirement intent")
+
+
+def retirement_absence(intent, api, current):
+    """Fresh API/backend absence; no historical receipt is used as a current physical probe."""
+    inv = intent["inventory"]
+    groups = {"volumes.longhorn.io": [inv["volume"]],
+              "volumeattachments.longhorn.io": [inv["attachment"]],
+              **{kind.lower() + ".longhorn.io": inv[kind] for kind in
+                 ("engines", "replicas", "snapshots", "backups", "backupVolumes")}}
+    for resource, previous in groups.items():
+        names, uids = ({row[key] for row in previous} for key in ("name", "uid"))
+        for obj in api.items(resource):
+            meta, spec, status = obj["metadata"], obj.get("spec", {}), obj.get("status", {})
+            require(meta["name"] not in names and meta["uid"] not in uids
+                    and spec.get("volumeName") != RETIRED_VOLUME and spec.get("volume") != RETIRED_VOLUME
+                    and status.get("volumeName") != RETIRED_VOLUME
+                    and spec.get("backupVolumeName") not in {r["name"] for r in inv["backupVolumes"]}
+                    and status.get("backupVolumeName") not in {r["name"] for r in inv["backupVolumes"]},
+                    "Retired Kindle storage/backup identity reappeared")
+    pvs, claims, pods = (api.items(resource) for resource in
+                         ("persistentvolumes", "persistentvolumeclaims", "pods"))
+    require(not any(pv["metadata"]["name"] == inv["pv"]["name"]
+                    or pv["metadata"]["uid"] == inv["pv"]["uid"]
+                    or pv["spec"].get("claimRef", {}).get("uid") == inv["pvc"]["uid"]
+                    or pv["spec"].get("csi", {}).get("volumeHandle") == RETIRED_VOLUME for pv in pvs),
+            "Retired Kindle PV/CSI identity reappeared")
+    require(not any((pvc["metadata"]["namespace"], pvc["metadata"]["name"]) ==
+                    (inv["pvc"]["namespace"], inv["pvc"]["name"])
+                    or pvc["metadata"]["uid"] == inv["pvc"]["uid"]
+                    or pvc["spec"].get("volumeName") == RETIRED_VOLUME for pvc in claims),
+            "Retired Kindle PVC identity reappeared")
+    require(not any(pod["status"].get("phase") not in ("Succeeded", "Failed") and
+                    any((pod["metadata"]["namespace"] == inv["pvc"]["namespace"]
+                         and mount.get("persistentVolumeClaim", {}).get("claimName") == inv["pvc"]["name"])
+                        or mount.get("csi", {}).get("volumeHandle") == RETIRED_VOLUME
+                        or mount.get("persistentVolume", {}).get("volumeName") == RETIRED_VOLUME
+                        for mount in pod["spec"].get("volumes", [])) for pod in pods),
+            "Retired Kindle has an active all-namespace consumer")
+    require(not any(obj["spec"].get("source", {}).get("persistentVolumeName") == RETIRED_VOLUME
+                    for obj in api.items("volumeattachments.storage.k8s.io")),
+            "Retired Kindle CSI attachment reappeared")
+    require(not any(RETIRED_VOLUME in str(value)
+                    for obj in api.items("orphans.longhorn.io")
+                    for value in obj.get("spec", {}).get("parameters", {}).values()),
+            "Retired Kindle native orphan reappeared")
+    backend = retirement_backend(intent)
+    require(backend["source_sha256"] == RETIREMENT_BINDING["source_sha256"]
+            and backend["native_uid"] == 0 and epoch(backend["native_epoch"])
+            and 0 <= time.time() - backend["native_epoch"] <= 180
+            and backend["volume"] == RETIRED_VOLUME and backend["volume_present"] is False
+            and backend["backup_names"] == [] and backend["orphan_names"] == []
+            and backend["volume_names"] == sorted(current),
+            "Fresh native backend absence/full remaining-volume inventory required")
+
+
+def retired_claim_binding(row, intent, migration=False):
+    inv = intent["inventory"]
+    name_key, uid_key = ("name", "uid") if migration else ("pvc", "pvc_uid")
+    if (row["namespace"], row[name_key]) != (inv["pvc"]["namespace"], inv["pvc"]["name"]):
+        return False
+    require(row[uid_key] == inv["pvc"]["uid"] and row["pv"] == inv["pv"]["name"]
+            and row["pv_uid"] == inv["pv"]["uid"], "Retired claim differs from exact original Kindle binding")
+    return True
+
+
+def storage_continuity(value, plan, policy, old, api):
+    """Validate genuine inventory; neither the historical plan nor API objects are rewritten."""
+    validate_storage_contract(value)
+    require(policy.get("_cold_profile") == "worker1" and policy["storage_namespace"] == "storage"
+            and old.WORKER == "rishik-worker1" and old.PEER == "rishik-worker2",
+            "Exact historical worker1 storage observer required; no policy/default fallback")
+    require(sha(canonical(plan)) == value["historical_plan_sha256"]
+            and sha(canonical(plan["storage"])) == value["historical_storage_sha256"],
+            "Original complete approval/storage digest changed")
+    ns = policy["storage_namespace"]
+    inventory = {resource: api.items(resource, ns) for resource in STORAGE_RESOURCES}
+    maps = {}
+    for resource, rows in inventory.items():
+        require(all(row["metadata"].get("namespace") == ns
+                    and not row["metadata"].get("deletionTimestamp") for row in rows),
+                "Foreign/deleting storage object")
+        maps[resource] = {row["metadata"]["name"]: row for row in rows}
+        require(len(maps[resource]) == len(rows), "Duplicate native storage object")
+    readonly = SimpleNamespace(
+        items=lambda resource, namespace: inventory[resource] if namespace == ns else
+        require(False, "Foreign storage inventory namespace"),
+        get=lambda resource, namespace, name: maps[resource][name] if namespace == ns else
+        require(False, "Foreign storage inventory namespace"))
+    observed = old.storage_snapshot(policy, readonly)
+    original, fresh, current = (named_storage(rows) for rows in
+                                (plan["storage"], value["fresh_storage"], observed))
+    require(len(original) == 37 and RETIRED_VOLUME in original
+            and set(original) - {RETIRED_VOLUME} == fresh.keys() == current.keys()
+            and RETIRED_VOLUME not in policy.get("quarantined_volumes", []),
+            "Only the exact historical37/current36 Kindle retirement is authorized")
+    intent, _ = retirement_evidence(value["retirement"])
+    retired_storage_binding(original[RETIRED_VOLUME], intent)
+    retirement_absence(intent, api, current)
+    for kind, resource in (("engines", "engines.longhorn.io"), ("replicas", "replicas.longhorn.io")):
+        expected = [child["name"] for name, row in original.items() if name != RETIRED_VOLUME
+                    for child in row[kind]]
+        require(len(expected) == len(set(expected)) and set(expected) == set(maps[resource]),
+                "Extra/missing/orphan storage child")
+    require(set(maps["volumeattachments.longhorn.io"]) == set(current), "Attachment membership changed")
+    pairs = {row["volume_name"]: row for row in value["engine_pairs"]}
+    for name, historical in original.items():
+        if name == RETIRED_VOLUME:
+            continue
+        approved, actual = fresh[name], current[name]
+        for key in historical:
+            if key != "engines" or name not in pairs:
+                require(historical[key] == approved[key] == actual[key],
+                        "Unapproved volume/replica/engine/data-directory binding drift")
+        if name not in pairs:
+            continue
+        pair = pairs[name]
+        require(historical["uid"] == pair["volume_uid"] and historical["engines"] == [{
+            "name": pair["engine_name"], "uid": pair["engine_uid"],
+            "spec_sha256": pair["historical_spec_sha256"]}], "Historical engine pair does not match approval")
+        engine = maps["engines.longhorn.io"][pair["engine_name"]]
+        spec = {key: item for key, item in engine["spec"].items()
+                if key not in ("nodeID", "desireState", "replicaAddressMap", "upgradedReplicaAddressMap")}
+        flag = spec.get("disableFrontend")
+        require(type(flag) is bool, "Explicit boolean engine disableFrontend required")
+        for prefix in ("historical", "current"):
+            # A hash witness only; never supplied to an API observer or relabelled as an old plan.
+            witness = {**spec, "disableFrontend": pair[prefix + "_disable_frontend"]}
+            require(sha(canonical(witness)) == pair[prefix + "_spec_sha256"],
+                    "Engine change is not exclusively the approved boolean pair")
+        selected = "current" if flag is pair["current_disable_frontend"] else "historical"
+        require(actual["engines"] == [{"name": pair["engine_name"], "uid": pair["engine_uid"],
+                                      "spec_sha256": pair[selected + "_spec_sha256"]}],
+                "Actual engine is outside approved hash pair")
+        volume = maps["volumes.longhorn.io"][name]
+        attachment = maps["volumeattachments.longhorn.io"][name]
+        copies = [row for row in inventory["replicas.longhorn.io"] if row["spec"]["volumeName"] == name]
+        require(volume["status"].get("state") == "detached" and not volume["spec"].get("nodeID")
+                and not volume["status"].get("currentNodeID")
+                and not volume["status"].get("endpoint")
+                and engine["spec"].get("desireState") == engine["status"].get("currentState") == "stopped"
+                and not engine["spec"].get("nodeID") and not engine["status"].get("currentNodeID")
+                and not engine["status"].get("endpoint") and not engine["status"].get("currentEndpoint")
+                and not engine["status"].get("starting") and not engine["status"].get("rebuilding")
+                and not attachment["spec"].get("attachmentTickets"),
+                "Approved engine must remain dormant, detached, endpoint/ticket-free")
+        require(len(copies) == 2 and {row["spec"].get("nodeID") for row in copies} == set(WORKER_BOOTS)
+                and all(row["spec"].get("active") is True and row["spec"].get("healthyAt")
+                        and not row["spec"].get("failedAt")
+                        and row["spec"].get("desireState") == row["status"].get("currentState") == "stopped"
+                        and not row["status"].get("starting") and not row["status"].get("rebuilding")
+                        for row in copies), "Approved dormant engine needs two healthy stopped worker copies")
+    claims, pvs, pods = api.items("persistentvolumeclaims"), api.items("persistentvolumes"), api.items("pods")
+    targets = {row["metadata"]["name"] for row in pvs
+               if row["spec"].get("csi", {}).get("driver") == "driver.longhorn.io"
+               and row["spec"]["csi"].get("volumeHandle") in pairs}
+    consumers = {(row["metadata"]["namespace"], row["metadata"]["name"]) for row in claims
+                 if row["spec"].get("volumeName") in targets}
+    require(not any(pod["status"].get("phase") not in ("Succeeded", "Failed") and
+                    any((pod["metadata"]["namespace"], mount.get("persistentVolumeClaim", {}).get("claimName"))
+                        in consumers or mount.get("csi", {}).get("volumeHandle") in pairs
+                        or mount.get("persistentVolume", {}).get("volumeName") in targets
+                        for mount in pod["spec"].get("volumes", [])) for pod in pods),
+            "Approved dormant volume has an active all-namespace consumer")
+    # Source-reviewed remainder of immutable cold_storage, without skipping any guard.
+    if policy.get("_cold_profile") == "worker1":
+        require(old.storage_node_bindings(policy, api) == plan["storage_nodes"],
+                "Historical physical disk/scheduling/reservation policy drift")
+        old.snapshot_attachment_gate(policy, api)
+    for row in plan["claims"]:
+        if retired_claim_binding(row, intent):
+            continue
+        pvc = api.get("persistentvolumeclaims", row["namespace"], row["pvc"])
+        pv = api.get("persistentvolumes", name=row["pv"])
+        require(pvc["metadata"]["uid"] == row["pvc_uid"] and pv["metadata"]["uid"] == row["pv_uid"]
+                and sha(canonical(pvc["spec"])) == row["pvc_spec_sha256"]
+                and sha(canonical(pv["spec"])) == row["pv_spec_sha256"], "Claim/PV/encryption-reference drift")
+    volumes, engines, replicas = (inventory[resource] for resource in STORAGE_RESOURCES[:3])
+    protected = old.m.quarantine_state({**policy, "_quarantine": plan["quarantine"]}, volumes, engines, replicas)
+    return old.m.storage_check([v for v in volumes if v["metadata"]["name"] not in protected],
+                               engines, replicas, {old.WORKER, old.PEER})
 
 
 def controller_plan(plan, policy, sources, now):
@@ -656,7 +1119,7 @@ def controller_plan(plan, policy, sources, now):
 def contract_scope(value, policy, now):
     require(CONTRACT_FIELDS <= set(value) <= CONTRACT_FIELDS | {"token_metadata"},
             "Unsupported controller contract fields")
-    require(value["schema"] == "controller-maintenance-v1" and value["scope_id"] == SCOPE
+    require(value["schema"] == "controller-maintenance-v3" and value["scope_id"] == SCOPE
             and value["node"] == NODE and value["old_boot_id"] == OLD_BOOT
             and value["expected_kernel"] == KERNEL, "Foreign controller scope")
     sources = value["source_hashes"]
@@ -666,8 +1129,11 @@ def contract_scope(value, policy, now):
                         ("recovery.py", "controller-encrypted-recovery.py"),
                         ("host.py", "node-maintenance-host.py")):
         require(sources[alias] == sources["bundle/.github/scripts/" + name], "Installed alias drift")
-    require(value["authorization"] == {"decision": "authorize_controller_only_path", "scope_id": SCOPE},
+    require(value["authorization"] == {"decision": "authorize_exact_three_engine_contract", "scope_id": SCOPE,
+                                       "retirement_decision": "delete_kindle_data_and_backups"},
             "New controller-only authorization required")
+    validate_storage_contract(value["storage_continuity"])
+    validate_predecessor_contract(value["predecessor"])
     accepted = value["native_acceptance"]
     require(accepted["accepted"] is True and accepted["platform"] == "linux-root"
             and accepted["zero_skips"] is True and hash_value(accepted["receipt_sha256"])
@@ -881,6 +1347,145 @@ def recovery_receipt(value, contract, started, now):
             "Actual operation-created native snapshot/encryption/stream/offnode proof required")
 
 
+def readonly_text_kube(*args):
+    allowed = {
+        "namespace", "namespaces", "node", "nodes", "pod", "pods", "replicasets",
+        "deployment", "deployments", "statefulset", "statefulsets", "priorityclasses",
+        "daemonsets", "cronjobs", "jobs", "persistentvolumeclaims", "persistentvolumes",
+        "poddisruptionbudgets", "helmrelease", "helmreleases", "configmaps",
+        "horizontalpodautoscalers", "scaledobjects.keda.sh", "httpscaledobjects.http.keda.sh",
+        "interceptorroutes.http.keda.sh", "helmreleases.helm.toolkit.fluxcd.io",
+        "kustomizations.kustomize.toolkit.fluxcd.io", "prometheuses.monitoring.coreos.com",
+        "alertmanagers.monitoring.coreos.com", "helmcharts.helm.cattle.io",
+        "settings.longhorn.io", "instancemanagers.longhorn.io", "nodes.longhorn.io",
+        "snapshots.longhorn.io", "backups.longhorn.io", "backupvolumes.longhorn.io",
+        "orphans.longhorn.io", "volumeattachments.storage.k8s.io", *STORAGE_RESOURCES,
+    }
+    healthcheck = ("-n", "media", "exec", "deploy/qbittorrent", "-c", "gluetun", "--",
+                   "/gluetun-entrypoint", "healthcheck")
+    require((len(args) >= 2 and args[0] == "get" and
+             (args[1] in allowed or args == ("get", "--raw=/readyz")))
+            or args == ("version", "-o", "json") or args == healthcheck,
+            "Read-only observer refuses a writer, credential or unreviewed resource")
+    return command([*K, *args], timeout=120).decode().strip()
+
+
+def historical_readonly():
+    """No load_runtime, Coordinator, Journal, clock, dispatcher or writer is constructed."""
+    for path in (ORIGINAL / ".github/scripts", *(ORIGINAL / ".github/scripts").parents):
+        meta = path.lstat()
+        require(stat.S_ISDIR(meta.st_mode) and meta.st_uid == 0 and not stat.S_IMODE(meta.st_mode) & 0o022,
+                "Unprotected original observer ancestor")
+    for relative, expected in HISTORICAL_SOURCES.items():
+        require(sha(read(ORIGINAL / relative)) == expected, "Pinned original observer source changed")
+    plan = json.loads(read(ORIGINAL / "plan.json", 0o600))
+    require(sha(canonical(plan)) == HISTORICAL_APPROVAL, "Original complete approval changed")
+    for relative, expected in plan["source_bindings"].items():
+        require(relative in BASE_MEMBERS and sha(read(ORIGINAL / relative)) == expected,
+                "Original complete source binding changed")
+    old = module(ORIGINAL / ".github/scripts/node-maintenance-cold.py",
+                 HISTORICAL_SOURCES[".github/scripts/node-maintenance-cold.py"],
+                 "controller_constructor_free_original")
+    old.select_profile("worker1")
+    old.m.kube = readonly_text_kube
+    policy = old.m.profile_policy(json.loads(read(ORIGINAL / "node-config/maintenance/policy.json")), "worker1")
+    require(old.source_bindings() == plan["source_bindings"]
+            and sha(read(ORIGINAL / "node-config/maintenance/policy.json")) == plan["policy_sha256"],
+            "Original observer source/policy binding changed")
+    api = SimpleNamespace(get=old.m.get, items=old.m.items)
+    require(plan["controller_client"]["sha256"] == CLIENT
+            and file_sha(Path(K[0]).resolve(strict=True), 0o755) == CLIENT,
+            "Historical read-only native client binding changed")
+    require(api.get("namespace", name="kube-system")["metadata"]["uid"]
+            == plan["cluster_uid"] == CLUSTER_UID, "Historical read-only cluster identity changed")
+    coordinator = SimpleNamespace(plan=plan, policy=policy, api=api)
+    for name in ("original_state", "original_controllers", "autoscaling_restored", "ha_restored",
+                 "replicas_ready", "controllers_stopped"):
+        setattr(coordinator, name, MethodType(getattr(old.Coordinator, name), coordinator))
+    original = json.loads(read(ORIGINAL / "state.json", 0o600))
+    return old, coordinator, original
+
+
+def observe_storage_continuity():
+    """Build fresh approval input, not authorization, from authenticated unmodified observations."""
+    old, coordinator, _ = historical_readonly()
+    plan, policy, api = coordinator.plan, coordinator.policy, coordinator.api
+    fresh = old.storage_snapshot(policy, api)
+    historical, current = named_storage(plan["storage"]), named_storage(fresh)
+    pairs = []
+    for name, (volume_uid, engine_uid) in ENGINE_EXCEPTIONS.items():
+        engine_name = name + "-e-0"
+        engine = api.get("engines.longhorn.io", policy["storage_namespace"], engine_name)
+        flag = engine["spec"].get("disableFrontend")
+        require(type(flag) is bool, "Explicit native engine boolean required for fresh approval input")
+        require(len(historical[name]["engines"]) == len(current[name]["engines"]) == 1,
+                "Ambiguous historical/fresh engine")
+        pairs.append({"volume_name": name, "volume_uid": volume_uid, "engine_name": engine_name,
+                      "engine_uid": engine_uid,
+                      "historical_spec_sha256": historical[name]["engines"][0]["spec_sha256"],
+                      "current_spec_sha256": current[name]["engines"][0]["spec_sha256"],
+                      "historical_disable_frontend": not flag, "current_disable_frontend": flag})
+    result = {"schema": "controller-storage-continuity-v3", "historical_plan_sha256": HISTORICAL_APPROVAL,
+              "historical_storage_sha256": sha(canonical(plan["storage"])),
+              "proof_sha256": dict(STORAGE_PROOFS), "native_controller_blob": LONGHORN_CONTROLLER_BLOB,
+              "fresh_storage": fresh, "engine_pairs": pairs, "retirement": dict(RETIREMENT_BINDING)}
+    storage_continuity(result, plan, policy, old, api)
+    return result
+
+
+def compiled_source(data, filename, name):
+    result = SimpleNamespace(__name__=name, __file__=str(filename))
+    bytecode = sys.dont_write_bytecode
+    try:
+        sys.dont_write_bytecode = True
+        exec(compile(data, str(filename), "exec"), result.__dict__)
+    finally:
+        sys.dont_write_bytecode = bytecode
+    return result
+
+
+def readonly_preflight(contract, files):
+    """Native preinstall full-health gate using only explicitly bound observer methods."""
+    require(os.name == "posix" and os.geteuid() == 0 and socket.gethostname() == NODE,
+            "Native controller root read-only preflight required")
+    require(set(files) == set(MEMBERS) and all(isinstance(data, bytes) for data in files.values()),
+            "Exact canonical source bundle required")
+    sources = {"bundle/" + name: sha(data) for name, data in files.items()}
+    for alias, name in (("controller.py", "controller-maintenance.py"),
+                        ("recovery.py", "controller-encrypted-recovery.py"),
+                        ("host.py", "node-maintenance-host.py")):
+        sources[alias] = sources["bundle/.github/scripts/" + name]
+    require(sources == contract["source_hashes"], "Preflight source bundle differs from contract")
+    policy = json.loads(files["node-config/maintenance/policy.json"])
+    contract_scope(contract, policy, time.time())
+    context = SimpleNamespace(root=ROOT, contract=contract, policy=policy, state={},
+                              contract_sha=sha(canonical(contract)))
+    for attribute, name in (("h", "node-maintenance-host.py"), ("m", "node-maintenance.py"),
+                            ("bootstrap", "controller-maintenance-bootstrap.py")):
+        setattr(context, attribute, compiled_source(files[".github/scripts/" + name],
+                ROOT / "bundle/.github/scripts" / name, "controller_preflight_" + attribute))
+    context.m.kube = readonly_text_kube
+    context.sources = lambda: require(sources == contract["source_hashes"], "Preflight source binding changed")
+    context.validate_source_install = lambda: context.bootstrap.validate_token_confirmation(
+        contract, context.bootstrap.token_metadata(TOKEN), time.time())
+    for name in ("rows", "get", "matching", "identity", "cluster_lock", "historical_health", "native_workers",
+                 "unit_status", "health", "host_readiness", "boot_selection", "nginx_config_inventory",
+                 "nginx_execution_binding"):
+        setattr(context, name, MethodType(getattr(Lifecycle, name), context))
+    context.text_kube = readonly_text_kube
+    context.kube = lambda *args, **kwargs: json.loads(readonly_text_kube(*args)) if not kwargs else \
+        require(False, "Read-only preflight cannot submit API payloads")
+    with predecessor_fence(contract["predecessor"], context):
+        result = context.health(absent_lock=True)
+        context.host_readiness()
+        context.boot_selection()
+        context.nginx_config_inventory()
+        context.nginx_execution_binding()
+    return {"schema": "controller-readonly-preflight-v3", "scope_id": SCOPE,
+            "contract_sha256": context.contract_sha, "read_only": True, "health": result,
+            "lifecycle_constructed": False, "runtime_loaded": False, "attempt_accepted": False}
+
+
 class Lifecycle:
     def __init__(self, directory, contract_sha):
         require(Path(directory) == ROOT and Path(__file__) == ROOT / "controller.py"
@@ -921,6 +1526,10 @@ class Lifecycle:
                     break
                 checked(parent, 0o700, directory=True)
             require(sha(read(self.root / name)) == expected, "Installed canonical source changed")
+
+    def validate_source_install(self):
+        self.bootstrap.validate_install(self.root, self.contract_sha, time.time(),
+                                        self.bootstrap.token_metadata(TOKEN))
 
     def text_kube(self, *args):
         return command([*K, *args], timeout=120).decode().strip()
@@ -1023,8 +1632,7 @@ class Lifecycle:
 
     def identity(self, postboot=False):
         self.sources()
-        self.bootstrap.validate_install(self.root, self.contract_sha, time.time(),
-                                        self.bootstrap.token_metadata(TOKEN))
+        self.validate_source_install()
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         require(platform.machine() == "x86_64"
                 and platform.release() == (KERNEL if postboot else "7.0.0-38-generic")
@@ -1081,14 +1689,14 @@ class Lifecycle:
                 and restored["phase"] == "external-failed-run-recovered" and restored["owned_lock_absent"] is True
                 and restored["restoration_source_sha256"] == RESTORATION_SHA,
                 "Genuine separate original restoration is not terminal")
-        probe = module(PROBE, PROBE_SHA, "controller_historical_readonly_probe")
-        old, coordinator, original = probe.load_original()
+        old, coordinator, original = historical_readonly()
         require(original["completed"] is False and original["host_complete"] is False
                 and old.source_bindings() == coordinator.plan["source_bindings"],
                 "Original failed boundary/source changed")
         restoration = module(RESTORATION / "restoration.py", RESTORATION_SHA,
                              "controller_historical_readonly_retirement")
-        restoration.old_units_idle(old)
+        restoration.old_units_idle(SimpleNamespace(h=SimpleNamespace(
+            worker_unit_status=old.h.worker_unit_status, worker_cgroup_empty=old.h.worker_cgroup_empty)))
         for unit, data in restoration.unit_bytes().items():
             require(read(Path("/etc/systemd/system") / unit, 0o644) == data,
                     "Historical restoration unit changed")
@@ -1105,7 +1713,8 @@ class Lifecycle:
         require(len(coordinator.plan["controllers"]) == 37 and len(coordinator.plan["temporary_pdbs"]) == 10,
                 "Full historical 37-controller/10-budget scope required")
         # These are pure observers, not the old CLI, grants, host audit or full_health dispatcher.
-        old.cold_storage(coordinator.plan, coordinator.policy, coordinator.api)
+        storage_continuity(self.contract["storage_continuity"], coordinator.plan, coordinator.policy,
+                           old, coordinator.api)
         old.native_gate(coordinator.plan, coordinator.policy, coordinator.api, returned=True)
         coordinator.original_state()
         coordinator.ha_restored()
@@ -1113,7 +1722,10 @@ class Lifecycle:
             coordinator.replicas_ready(row["workload"])
         for row in coordinator.plan["migration"]["controllers"]:
             coordinator.replicas_ready(row)
+        retirement, _ = retirement_evidence(self.contract["storage_continuity"]["retirement"])
         for row in coordinator.plan["migration"]["claims"]:
+            if retired_claim_binding(row, retirement, migration=True):
+                continue
             pvc = coordinator.api.get("persistentvolumeclaims", row["namespace"], row["name"])
             pv = coordinator.api.get("persistentvolumes", name=row["pv"])
             require(pvc["metadata"]["uid"] == row["uid"] and sha(canonical(pvc["spec"])) == row["spec_sha256"]
@@ -1122,6 +1734,11 @@ class Lifecycle:
         for url in coordinator.plan["application_probes"]:
             with old.m.urllib.request.urlopen(url, timeout=15) as response:
                 require(response.status == 200, "Strict historical native HTTPS probe failed")
+        storage_continuity(self.contract["storage_continuity"], coordinator.plan, coordinator.policy,
+                           old, coordinator.api)
+        require(file_sha(ORIGINAL / "state.json", 0o600) == frozen["original_state_sha256"]
+                and file_sha(RESTORATION / "restoration-state.json", 0o600) ==
+                frozen["restoration_state_sha256"], "Historical journal changed during full health")
         return {"frozen": frozen, "controllers": 37, "budgets": 10}
 
     def native_workers(self):
@@ -1177,7 +1794,6 @@ class Lifecycle:
         observed = self.m.reviewed_plex_downtime(self.policy, self.rows("pods"))
         plex_readiness_review(self.policy, observed)
         require(observed == approved, "Plex Ready worker1 observation/Pod UID changed; no downtime authority")
-        historical = self.historical_health()
         storage_policy = self.m.profile_policy(self.policy, "worker1")
         counts = self.m.health({**storage_policy, "_quarantine": self.contract["plan"]["quarantine"]})
         native = self.native_workers()
@@ -1195,6 +1811,7 @@ class Lifecycle:
             absence = self.nginx_absence_status()
             require(not absence["remaining"], "Bundled NGINX chart/controller remains; no completion")
             nginx["absence"] = absence
+        historical = self.historical_health()
         return {"boot_id": boot, "historical": historical, "storage": counts,
                 "native_workers": native, "nginx": nginx}
 
@@ -1404,6 +2021,10 @@ class Lifecycle:
             time.sleep(5)
 
     def register(self):
+        with predecessor_fence(self.contract["predecessor"], self, publishing=True):
+            self.register_fenced()
+
+    def register_fenced(self):
         require(self.state["phase"] == "registration-intent" and not self.state.get("registration_started"),
                 "Never replay partial registration")
         result = self.health(absent_lock=True)

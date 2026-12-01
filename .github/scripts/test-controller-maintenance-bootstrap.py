@@ -16,9 +16,16 @@ spec = importlib.util.spec_from_file_location(
 b = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(b)
 
+fixture_spec = importlib.util.spec_from_file_location(
+    "controller_bootstrap_lifecycle_fixtures", Path(__file__).with_name("test-controller-maintenance.py"))
+lifecycle_fixtures = importlib.util.module_from_spec(fixture_spec)
+fixture_spec.loader.exec_module(lifecycle_fixtures)
+
 
 def fixture_sources():
     files = {name: b"# isolated source protocol fixture\n" for name in b.SOURCE_FILES}
+    files[".github/scripts/controller-maintenance.py"] = (
+        Path(__file__).with_name("controller-maintenance.py").read_bytes().replace(b"\r\n", b"\n"))
     files[".github/scripts/node-maintenance-host.py"] = (
         Path(__file__).with_name("node-maintenance-host.py").read_bytes().replace(b"\r\n", b"\n"))
     files["node-config/maintenance/policy.json"] = b.canonical({
@@ -53,18 +60,20 @@ def fixture_contract(files):
         "reviewed_plex_downtime": [], "impact": "isolated source-only fixture",
     }
     return {
-        "schema": "controller-maintenance-v1", "scope_id": b.SCOPE, "node": b.NODE,
+        "schema": "controller-maintenance-v3", "scope_id": b.SCOPE, "node": b.NODE,
         "old_boot_id": b.OLD_BOOT, "expected_kernel": b.KERNEL, "cluster_uid": b.CLUSTER_UID,
         "node_bindings": bindings, "plan": plan, "plan_sha256": b.sha(b.canonical(plan)),
         "source_hashes": hashes,
         "token_confirmation": {"method": "operator-private-decrypt-exact-source-match",
                                "confirmed": True, "source_stat": token, "confirmed_epoch": 2},
-        "authorization": {"decision": "authorize_controller_only_path", "scope_id": b.SCOPE},
+        "authorization": {"decision": "authorize_exact_three_engine_contract",
+                          "retirement_decision": "delete_kindle_data_and_backups", "scope_id": b.SCOPE},
         "native_acceptance": {"source_hashes_sha256": b.sha(b.canonical(hashes)),
                               "accepted": True, "platform": "linux-root", "zero_skips": True,
                               "receipt_sha256": "a" * 64},
         "historical_frozen_sha": {"original_state_sha256": "b" * 64,
                                   "restoration_state_sha256": "c" * 64},
+        **lifecycle_fixtures.contract_fixture(),
     }
 
 
@@ -206,6 +215,95 @@ class ContractAndTokenGuards(unittest.TestCase):
             self.contract, self.contract["token_confirmation"]["source_stat"], 3)["method"],
             "operator-private-decrypt-exact-source-match")
 
+    def test_actual_lifecycle_field_guards_are_constructor_free_and_do_not_read_native_state(self):
+        with patch("os.open", side_effect=AssertionError("pure contract guards must not open paths")), \
+                patch("subprocess.run", side_effect=AssertionError("pure guards must not run commands")), \
+                patch.object(Path, "lstat", side_effect=AssertionError("pure guards must not stat paths")):
+            self.assertIs(b.validate_contract(self.contract, self.files, 3), self.contract)
+
+    def test_v3_storage_and_predecessor_fields_are_required_without_legacy_authority(self):
+        for field in ("storage_continuity", "predecessor"):
+            changed = copy.deepcopy(self.contract)
+            del changed[field]
+            with self.subTest(field=field), self.assertRaisesRegex(RuntimeError, "field set"):
+                b.validate_contract(changed, self.files, 3)
+        for schema in ("controller-maintenance-v1", "controller-maintenance-v2"):
+            changed = copy.deepcopy(self.contract)
+            changed["schema"] = schema
+            with self.subTest(schema=schema), self.assertRaisesRegex(RuntimeError, "Foreign controller scope"):
+                b.validate_contract(changed, self.files, 3)
+        changed = copy.deepcopy(self.contract)
+        changed["authorization"]["decision"] = "authorize_controller_only_path"
+        with self.assertRaisesRegex(RuntimeError, "three-engine"):
+            b.validate_contract(changed, self.files, 3)
+
+    def test_exact_retirement_authority_cannot_be_missing_substituted_or_extended(self):
+        authorities = []
+        for decision in (None, "retain_kindle_data", "allow_missing_volumes"):
+            authority = copy.deepcopy(self.contract["authorization"])
+            if decision is None:
+                del authority["retirement_decision"]
+            else:
+                authority["retirement_decision"] = decision
+            authorities.append(authority)
+        authorities.append({**self.contract["authorization"], "allow_missing_volumes": True})
+        for authority in authorities:
+            changed = copy.deepcopy(self.contract)
+            changed["authorization"] = authority
+            with self.subTest(authority=authority), self.assertRaisesRegex(RuntimeError, "retirement"):
+                b.validate_contract(changed, self.files, 3)
+
+    def test_actual_lifecycle_rejects_storage_exception_widening_and_predecessor_drift(self):
+        changed = copy.deepcopy(self.contract)
+        changed["storage_continuity"]["engine_pairs"].append(
+            copy.deepcopy(changed["storage_continuity"]["engine_pairs"][0]))
+        with self.assertRaisesRegex(RuntimeError, "Exactly the two remaining approved engines"):
+            b.validate_contract(changed, self.files, 3)
+        changed = copy.deepcopy(self.contract)
+        pair = changed["storage_continuity"]["engine_pairs"][0]
+        pair["current_disable_frontend"] = pair["historical_disable_frontend"]
+        with self.assertRaisesRegex(RuntimeError, "engine identity/boolean"):
+            b.validate_contract(changed, self.files, 3)
+        changed = copy.deepcopy(self.contract)
+        changed["predecessor"]["scope_id"] = b.SCOPE
+        with self.assertRaisesRegex(RuntimeError, "predecessor binding"):
+            b.validate_contract(changed, self.files, 3)
+
+    def test_actual_lifecycle_rejects_retirement_proof_drift_or_general_waiver(self):
+        retirement = self.contract["storage_continuity"]["retirement"]
+        replacements = []
+        for field in retirement:
+            changed = copy.deepcopy(retirement)
+            changed[field] = "unapproved-retirement"
+            replacements.append(changed)
+        replacements.extend(({}, {**retirement, "allow_missing_volumes": True}))
+        for proof in replacements:
+            changed = copy.deepcopy(self.contract)
+            changed["storage_continuity"]["retirement"] = proof
+            with self.subTest(proof=proof), self.assertRaisesRegex(RuntimeError, "immutable Kindle retirement"):
+                b.validate_contract(changed, self.files, 3)
+        changed = copy.deepcopy(self.contract)
+        del changed["storage_continuity"]["retirement"]
+        with self.assertRaisesRegex(RuntimeError, "storage continuity/proof binding"):
+            b.validate_contract(changed, self.files, 3)
+
+    def test_actual_lifecycle_rejects_other_missing_volume_or_returned_kindle(self):
+        historical = lifecycle_fixtures.continuity_fixture()[1]["storage"]
+        retired = next(row for row in historical if row["name"] == lifecycle_fixtures.m.RETIRED_VOLUME)
+        current = self.contract["storage_continuity"]["fresh_storage"]
+        inventories = [current[:-1], [*current, retired], [*current[:-1], retired]]
+        for rows in inventories:
+            changed = copy.deepcopy(self.contract)
+            changed["storage_continuity"]["fresh_storage"] = sorted(rows, key=lambda row: row["name"])
+            with self.subTest(count=len(rows)), self.assertRaisesRegex(RuntimeError, "36-volume post-Kindle"):
+                b.validate_contract(changed, self.files, 3)
+
+    def test_mismatched_lifecycle_guard_source_is_refused_before_execution(self):
+        changed = {**self.files, ".github/scripts/controller-maintenance.py":
+                   b"raise AssertionError('unaccepted source must never execute')\n"}
+        with self.assertRaisesRegex(RuntimeError, "contract-guard source binding"):
+            b.lifecycle_guards(self.contract, changed)
+
     def test_each_current_token_stat_field_is_bound_without_content_or_hash(self):
         current = self.contract["token_confirmation"]["source_stat"]
         for key in b.STAT_FIELDS:
@@ -245,6 +343,15 @@ class ContractAndTokenGuards(unittest.TestCase):
         cases.append(changed)
         for changed in cases:
             with self.subTest(changed=changed["scope_id"]), self.assertRaises(RuntimeError):
+                b.validate_contract(changed, self.files, 3)
+
+    def test_historical_scopes_cannot_be_reissued_as_new_source_installations(self):
+        for scope in ("87b8f32c4034445ca93c8bf3b97069cc", "827d37baf8b54f73a6ca2fdaf3045f06",
+                      "edfb9a07e0894cb7b910071a31041579"):
+            changed = copy.deepcopy(self.contract)
+            changed["scope_id"] = scope
+            changed["authorization"]["scope_id"] = scope
+            with self.subTest(scope=scope), self.assertRaisesRegex(RuntimeError, "Foreign controller scope"):
                 b.validate_contract(changed, self.files, 3)
 
     def test_worker_targets_rke2_upgrades_plan_drift_and_unknown_private_payload_rejected(self):
