@@ -987,11 +987,13 @@ class StorageContinuityTests(unittest.TestCase):
             load_runtime=Mock(side_effect=AssertionError("No load_runtime")))
 
         def historical_bytes(path, mode=0o444):
+            self.assertEqual(mode, 0o600, "Every historical source/plan/state read is exactly private")
             relative = path.relative_to(m.ORIGINAL).as_posix()
             return m.canonical(plan) if relative == "plan.json" else (
                 b'{"completed":false,"host_complete":false}' if relative == "state.json" else source_data[relative])
 
-        with patch.object(m, "ORIGINAL", REPO / ".validation-scratch" / "historical-loader-fixture"), \
+        root = REPO / ".validation-scratch" / "historical-loader-fixture"
+        with patch.object(m, "ORIGINAL", root), \
                 patch.object(m, "K", [str(HERE / "test-controller-maintenance.py")]), \
                 patch.object(m, "HISTORICAL_SOURCES", source_hashes), \
                 patch.object(m, "HISTORICAL_APPROVAL", m.sha(m.canonical(plan))), \
@@ -999,10 +1001,14 @@ class StorageContinuityTests(unittest.TestCase):
                 patch.object(m.Path, "lstat", return_value=SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=0)), \
                 patch.object(m.Path, "resolve", return_value=HERE / "test-controller-maintenance.py"), \
                 patch.object(m, "file_sha", return_value=m.CLIENT), \
-                patch.object(m, "module", return_value=old), \
+                patch.object(m, "module", return_value=old) as loader, \
                 patch.object(m, "command", side_effect=AssertionError("No native command")):
             result, coordinator, original = m.historical_readonly()
         self.assertIs(result, old)
+        loader.assert_called_once_with(
+            root / ".github/scripts/node-maintenance-cold.py",
+            source_hashes[".github/scripts/node-maintenance-cold.py"],
+            "controller_constructor_free_original", mode=0o600)
         old.Journal.assert_not_called()
         old.load_runtime.assert_not_called()
         old.select_profile.assert_called_once_with("worker1")
@@ -2376,6 +2382,144 @@ class NativeFilesystemTests(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.directory)
+
+    @contextmanager
+    def historical_fixture(self):
+        """Real private current-source copies test the historical import protocol, not live health."""
+        root = self.directory / ("historical-" + uuid.uuid4().hex)
+        root.mkdir(mode=0o700)
+        names = (
+            ".github/scripts/node-maintenance.py", ".github/scripts/node-maintenance-host.py",
+            ".github/scripts/node-maintenance-cold.py", ".github/scripts/node-maintenance-peer.py",
+            "node-config/maintenance/policy.json", "apps/_shared/http-addon-owned/source.json")
+        files = {name: (REPO / name).read_bytes().replace(b"\r\n", b"\n") for name in names}
+        for name, data in files.items():
+            path = root / name
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            m.exclusive(path, data, 0o600)
+        client = root / "fixture-client-never-executed"
+        m.exclusive(client, b"isolated client digest fixture; never executed\n", 0o755)
+        client_sha = m.file_sha(client, 0o755)
+        sources = {name: m.sha(data) for name, data in files.items()}
+        plan = {"source_bindings": sources, "policy_sha256": sources["node-config/maintenance/policy.json"],
+                "controller_client": {"sha256": client_sha}, "cluster_uid": m.CLUSTER_UID}
+        m.exclusive(root / "plan.json", m.canonical(plan), 0o600)
+        m.exclusive(root / "state.json", b'{"completed":false,"host_complete":false}\n', 0o600)
+
+        def readonly_cluster_fixture(args, **kwargs):
+            self.assertEqual(args, [str(client), "get", "namespace", "kube-system", "-o", "json"])
+            self.assertEqual(kwargs, {"timeout": 120})
+            return m.canonical({"metadata": {"uid": m.CLUSTER_UID}})
+
+        with patch.object(m, "ORIGINAL", root), patch.object(m, "K", [str(client)]), \
+                patch.object(m, "CLIENT", client_sha), \
+                patch.object(m, "HISTORICAL_SOURCES", {name: sources[name] for name in m.HISTORICAL_SOURCES}), \
+                patch.object(m, "HISTORICAL_APPROVAL", m.sha(m.canonical(plan))), \
+                patch.object(m, "command", side_effect=readonly_cluster_fixture) as command:
+            yield root, files, plan, command
+
+    def test_actual_private_historical_loader_imports_and_rechecks_complete_sources_readonly(self):
+        with self.historical_fixture() as (root, files, plan, command):
+            before = {path.relative_to(root).as_posix(): (m.protected_metadata(path.lstat()), path.read_bytes())
+                      for path in root.rglob("*") if path.is_file()}
+            old, coordinator, original = m.historical_readonly()
+            self.assertEqual(old.source_bindings(), plan["source_bindings"])
+            self.assertEqual(old.m.HOST_BYTES, files[".github/scripts/node-maintenance-host.py"])
+            self.assertEqual(coordinator.policy["_cold_profile"], "worker1")
+            self.assertEqual(set(vars(coordinator.api)), {"get", "items"})
+            self.assertFalse(original["completed"])
+            self.assertFalse(hasattr(coordinator, "journal"))
+            command.assert_called_once()
+            after = {path.relative_to(root).as_posix(): (m.protected_metadata(path.lstat()), path.read_bytes())
+                     for path in root.rglob("*") if path.is_file()}
+            self.assertEqual(before, after)
+            self.assertFalse(list(root.rglob("__pycache__")))
+
+    def test_actual_historical_loader_refuses_wrong_source_modes_hashes_and_keeps_public_default(self):
+        with self.historical_fixture() as (root, files, _, command):
+            for name, data in files.items():
+                path = root / name
+                for mode in (0o444, 0o644):
+                    path.chmod(mode)
+                    with self.subTest(name=name, mode=mode), self.assertRaisesRegex(
+                            RuntimeError, "ownership/type/mode changed"):
+                        m.historical_readonly()
+                    path.chmod(0o600)
+                path.write_bytes(data + b"\n")
+                with self.subTest(name=name, change="hash"), self.assertRaisesRegex(
+                        RuntimeError, "source.*changed"):
+                    m.historical_readonly()
+                path.write_bytes(data)
+            command.assert_not_called()
+            public = root / "public-fixture.py"
+            m.exclusive(public, b"fixture_only = True\n", 0o444)
+            self.assertTrue(m.module(public, m.sha(public.read_bytes()), "public_mode_fixture").fixture_only)
+            with self.assertRaisesRegex(RuntimeError, "ownership/type/mode changed"):
+                m.read(public, 0o600)
+            private = root / "private-fixture.py"
+            m.exclusive(private, b"fixture_only = True\n", 0o600)
+            with self.assertRaisesRegex(RuntimeError, "ownership/type/mode changed"):
+                m.module(private, m.sha(private.read_bytes()), "private_without_explicit_mode")
+            self.assertTrue(m.module(
+                private, m.sha(private.read_bytes()), "explicit_private_mode", mode=0o600).fixture_only)
+
+    def test_actual_historical_loader_refuses_foreign_owner_type_symlink_and_hardlink(self):
+        with self.historical_fixture() as (root, files, _, command):
+            source = root / ".github/scripts/node-maintenance-cold.py"
+            data, owner = source.read_bytes(), source.stat()
+            os.chown(source, 1, owner.st_gid)
+            with self.assertRaisesRegex(RuntimeError, "ownership/type/mode changed"):
+                m.historical_readonly()
+            os.chown(source, owner.st_uid, owner.st_gid)
+            alias = root / "fixture-source-alias"
+            os.link(source, alias)
+            with self.assertRaisesRegex(RuntimeError, "ownership/type/mode changed"):
+                m.historical_readonly()
+            alias.unlink()
+            source.rename(alias)
+            source.symlink_to(alias)
+            with self.assertRaisesRegex(RuntimeError, "ownership/type/mode changed"):
+                m.historical_readonly()
+            source.unlink()
+            source.mkdir(mode=0o700)
+            with self.assertRaisesRegex(RuntimeError, "ownership/type/mode changed"):
+                m.historical_readonly()
+            source.rmdir()
+            alias.rename(source)
+            self.assertEqual(source.read_bytes(), data)
+            command.assert_not_called()
+
+    def test_actual_historical_loader_refuses_unprotected_source_ancestors(self):
+        with self.historical_fixture() as (root, _, _, command):
+            for relative in (".github/scripts", "node-config/maintenance", "apps/_shared/http-addon-owned"):
+                directory = root / relative
+                directory.chmod(0o777)
+                with self.subTest(ancestor=relative), self.assertRaisesRegex(
+                        RuntimeError, "Unprotected original observer ancestor"):
+                    m.historical_readonly()
+                directory.chmod(0o700)
+            command.assert_not_called()
+
+    def test_actual_historical_loader_refuses_inode_replacement_during_protected_read(self):
+        with self.historical_fixture() as (root, _, _, command):
+            source = root / ".github/scripts/node-maintenance-cold.py"
+            replacement = root / "replacement-source.py"
+            m.exclusive(replacement, source.read_bytes(), 0o600)
+            original_open = os.open
+            replaced = False
+
+            def replacing_open(path, flags, *args, **kwargs):
+                nonlocal replaced
+                if Path(path) == source and not replaced:
+                    replacement.replace(source)
+                    replaced = True
+                return original_open(path, flags, *args, **kwargs)
+
+            with patch.object(m.os, "open", side_effect=replacing_open), \
+                    self.assertRaisesRegex(RuntimeError, "Protected read inode changed"):
+                m.historical_readonly()
+            self.assertTrue(replaced)
+            command.assert_not_called()
 
     def test_actual_boot_selection_accepts_private_images_and_rejects_0644(self):
         defaults, grub, boot = self.directory / "defaults", self.directory / "grub", self.directory / "boot"

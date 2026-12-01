@@ -1837,6 +1837,20 @@ general exec or a maintenance dispatcher. The existing historical actor is
 not added to the fixed 19-member payload or copied/reinstalled. No source cache,
 snapshot, journal, ConfigMap or unit is published by preflight.
 
+The issued historical `cold_register` installer wrote **all six bound bundle
+members as root0600**, unlike the new controller's root0444 source layout.
+The parent confirmed the four independently pinned historical sources retain
+their exact hashes, root ownership and single links at0600. The future observer
+therefore uses exact0600 protected reads for those pins, the complete original
+source bindings and every historical policy reread. Its cold module is loaded
+with explicit `mode=0o600`; the unchanged historical importer then reads its
+actual private main/host sources, and complete source hashes are rechecked.
+All source ancestors must be root-owned, real non-writable directories;
+file type, owner, mode, single-link and descriptor/inode/change guards remain
+mandatory. There is no 0444-or-0600 fallback, chmod, historical rewrite or
+permission normalization. Generic reads/module loads still default to0444
+for new source, retirement and other artifacts.
+
 The returned preflight receipt has schema `controller-readonly-preflight-v3`,
 the scope/contract digest, `read_only: true`, full `health`, and
 `lifecycle_constructed`, `runtime_loaded`, `attempt_accepted` all false.
@@ -2062,10 +2076,10 @@ observer/host status implementations and all consumers remain unchanged.
 The independent Plex repair is not global indexed-media acceptance: the
 separate mode000/ambiguous indexed parts remain outside this controller scope.
 
-Current v3 local Windows validation of the dedicated lifecycle is **117 cases,
-102 passed, 15 genuine native skips**. Together with bootstrap (39) and
-encrypted recovery (11), the focused cohort is **167 cases, 133 passed,
-34 native skips**. Focused regressions cover the original rejection versus
+Current v3 local Windows validation of the dedicated lifecycle is **123 cases,
+103 passed, 20 genuine native skips**. Together with bootstrap (39) and
+encrypted recovery (11), the focused cohort is **173 cases, 134 passed,
+39 native skips**. Focused regressions cover the original rejection versus
 new exact-retirement/two-engine acceptance, unchanged inventories/plans, every retained cold
 guard, forbidden UID/spec/directory/volume/engine/boolean/proof drift,
 active frontend/ticket/consumer refusal, constructor-free historical loading,
@@ -2077,6 +2091,18 @@ reappearances. Protocol fixtures use only synthetic metadata/project-local
 paths, never private installed artifacts or fabricated native acceptance.
 Frozen v2 remains 105 lifecycle cases (90 pass/15 skips), and its original
 152-case combined cohort (118 pass/34 skips) is not relabelled as v3 acceptance.
+
+Five private-source Linux-root cases use only unique trusted project-local
+fixtures and real0600 source files, actual module imports, source-binding
+reads and protected file checks. No file read, metadata, permission or hash
+guard is mocked. Only a fixture client/cluster GET reply replaces transport;
+no actual client, API, systemd, credential or production writer is invoked.
+The cases cover complete constructor-free loading without bytecode/journal
+publication; wrong modes/hashes with unchanged0444 defaults; real foreign
+ownership, directory/symlink/hardlink refusal; unsafe source ancestors; and
+an actual same-byte inode replacement during open. Fixture source copies
+exercise the import protocol, not native historical or full-health acceptance.
+Windows skips these five rather than fabricating POSIX permission acceptance.
 
 The three additional Linux-root filesystem cases use **only unique
 project-local fixture roots** and real existing-inode flock operations.

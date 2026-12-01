@@ -617,8 +617,8 @@ def observed_process_identity(pid, start):
             "boot_id": boot}
 
 
-def module(path, expected, name):
-    data = read(path)
+def module(path, expected, name, mode=0o444):
+    data = read(path, mode)
     require(sha(data) == expected, "Immutable helper changed")
     spec = importlib.util.spec_from_file_location(name, path)
     value = importlib.util.module_from_spec(spec)
@@ -1370,27 +1370,34 @@ def readonly_text_kube(*args):
     return command([*K, *args], timeout=120).decode().strip()
 
 
-def historical_readonly():
-    """No load_runtime, Coordinator, Journal, clock, dispatcher or writer is constructed."""
-    for path in (ORIGINAL / ".github/scripts", *(ORIGINAL / ".github/scripts").parents):
-        meta = path.lstat()
+def historical_source(relative):
+    """Issued host133 cold_register writes every historical bundle member as root0600."""
+    require(relative in BASE_MEMBERS, "Foreign original observer source")
+    path = ORIGINAL / relative
+    for ancestor in (path.parent, *path.parent.parents):
+        meta = ancestor.lstat()
         require(stat.S_ISDIR(meta.st_mode) and meta.st_uid == 0 and not stat.S_IMODE(meta.st_mode) & 0o022,
                 "Unprotected original observer ancestor")
+    return read(path, 0o600)
+
+
+def historical_readonly():
+    """No load_runtime, Coordinator, Journal, clock, dispatcher or writer is constructed."""
     for relative, expected in HISTORICAL_SOURCES.items():
-        require(sha(read(ORIGINAL / relative)) == expected, "Pinned original observer source changed")
+        require(sha(historical_source(relative)) == expected, "Pinned original observer source changed")
     plan = json.loads(read(ORIGINAL / "plan.json", 0o600))
     require(sha(canonical(plan)) == HISTORICAL_APPROVAL, "Original complete approval changed")
     for relative, expected in plan["source_bindings"].items():
-        require(relative in BASE_MEMBERS and sha(read(ORIGINAL / relative)) == expected,
+        require(relative in BASE_MEMBERS and sha(historical_source(relative)) == expected,
                 "Original complete source binding changed")
     old = module(ORIGINAL / ".github/scripts/node-maintenance-cold.py",
                  HISTORICAL_SOURCES[".github/scripts/node-maintenance-cold.py"],
-                 "controller_constructor_free_original")
+                 "controller_constructor_free_original", mode=0o600)
     old.select_profile("worker1")
     old.m.kube = readonly_text_kube
-    policy = old.m.profile_policy(json.loads(read(ORIGINAL / "node-config/maintenance/policy.json")), "worker1")
+    policy = old.m.profile_policy(json.loads(historical_source("node-config/maintenance/policy.json")), "worker1")
     require(old.source_bindings() == plan["source_bindings"]
-            and sha(read(ORIGINAL / "node-config/maintenance/policy.json")) == plan["policy_sha256"],
+            and sha(historical_source("node-config/maintenance/policy.json")) == plan["policy_sha256"],
             "Original observer source/policy binding changed")
     api = SimpleNamespace(get=old.m.get, items=old.m.items)
     require(plan["controller_client"]["sha256"] == CLIENT
