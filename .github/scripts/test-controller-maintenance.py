@@ -5,6 +5,7 @@ from contextlib import ExitStack, contextmanager
 import errno
 import importlib.util
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -36,6 +37,7 @@ b = load("controller_bootstrap_source_test", "controller-maintenance-bootstrap.p
 shared = load("controller_shared_storage_source_test", "node-maintenance.py")
 cold = load("controller_cold_storage_source_test", "node-maintenance-cold.py")
 transition_reader = m.transition_evidence
+refusal_reader = m.install_refusal_evidence
 NOW = 1796011918
 NEW_BOOT = "098dc6a9-4035-441c-a102-c62c9eea9e32"
 
@@ -69,13 +71,13 @@ def fixture():
     token = {"dev": 66306, "ino": 36056271, "size": 109, "mtime_ns": 1794013159482432977,
              "ctime_ns": 1794013159482432977, "uid": 0, "mode": 0o600}
     contract = {
-        "schema": "controller-maintenance-v4", "scope_id": m.SCOPE, "node": m.NODE,
+        "schema": "controller-maintenance-v5", "scope_id": m.SCOPE, "node": m.NODE,
         "old_boot_id": m.OLD_BOOT, "expected_kernel": m.KERNEL, "cluster_uid": b.CLUSTER_UID,
         "node_bindings": {
             name: {"uid": b.NODE_UIDS[name], "boot_id": boot, "source_version": m.VERSION}
             for name, boot in b.BOOTS.items()},
         "plan": plan, "plan_sha256": m.sha(m.canonical(plan)), "source_hashes": sources,
-        "authorization": {"decision": "authorize_exact_post_cleanup_contract", "scope_id": m.SCOPE,
+        "authorization": {"decision": "authorize_exact_dormant_engine_boolean_states", "scope_id": m.SCOPE,
                           "retirement_decision": "delete_kindle_data_and_backups"},
         "native_acceptance": {"source_hashes_sha256": m.sha(m.canonical(sources)),
                               "accepted": True, "platform": "linux-root", "zero_skips": True,
@@ -138,25 +140,28 @@ def continuity_fixture():
                                   row["metadata"]["name"] != m.RETIRED_VOLUME
                                   and row.get("spec", {}).get("volumeName") != m.RETIRED_VOLUME]
     pairs = []
-    for name, (volume_uid, engine_uid) in m.ENGINE_EXCEPTIONS.items():
+    for name, (volume_uid, engine_uid) in m.DORMANT_ENGINES.items():
         engine = next(row for row in inventory["engines.longhorn.io"] if row["spec"]["volumeName"] == name)
         historical_hash = next(row for row in historical if row["name"] == name)["engines"][0]["spec_sha256"]
-        engine["spec"]["disableFrontend"] = True
-        current_hash = m.sha(m.canonical({
+        historical_flag = engine["spec"]["disableFrontend"]
+        spec = {
             key: item for key, item in engine["spec"].items()
-            if key not in ("nodeID", "desireState", "replicaAddressMap", "upgradedReplicaAddressMap")}))
+            if key not in ("nodeID", "desireState", "replicaAddressMap", "upgradedReplicaAddressMap")}
         pairs.append({"volume_name": name, "volume_uid": volume_uid, "engine_name": name + "-e-0",
                       "engine_uid": engine_uid, "historical_spec_sha256": historical_hash,
-                      "current_spec_sha256": current_hash,
-                      "historical_disable_frontend": False, "current_disable_frontend": True})
+                      "historical_disable_frontend": historical_flag,
+                      "false_spec_sha256": m.sha(m.canonical({**spec, "disableFrontend": False})),
+                      "true_spec_sha256": m.sha(m.canonical({**spec, "disableFrontend": True}))})
+        engine["spec"]["disableFrontend"] = True
     fresh = cold.storage_snapshot(policy, api)
     plan = {"storage": historical, "storage_nodes": [], "claims": [], "quarantine": {}}
-    value = {"schema": "controller-storage-continuity-v4", "historical_plan_sha256": m.HISTORICAL_APPROVAL,
+    value = {"schema": "controller-storage-continuity-v5", "historical_plan_sha256": m.HISTORICAL_APPROVAL,
              "historical_storage_sha256": m.sha(m.canonical(historical)),
              "proof_sha256": copy.deepcopy(m.STORAGE_PROOFS),
              "native_controller_blob": m.LONGHORN_CONTROLLER_BLOB, "fresh_storage": fresh, "engine_pairs": pairs,
              "retirement": copy.deepcopy(m.RETIREMENT_BINDING),
-             "post_retention_witness": copy.deepcopy(m.POST_RETENTION_BINDING)}
+             "post_retention_witness": copy.deepcopy(m.POST_RETENTION_BINDING),
+             "install_refusal_witness": copy.deepcopy(m.INSTALL_REFUSAL_BINDING)}
     observer = SimpleNamespace(storage_snapshot=cold.storage_snapshot,
                                storage_node_bindings=Mock(return_value=[]), snapshot_attachment_gate=Mock(),
                                WORKER="rishik-worker1", PEER="rishik-worker2",
@@ -195,6 +200,30 @@ def transition_witness_fixture(pairs=None, original_hashes=None):
         "read_only": True, "storage_mutated": False}
 
 
+def refusal_witness_fixture(pairs=None):
+    pairs = m.DORMANT_ENGINE_PAIRS if pairs is None else pairs
+    return {
+        "backup_job": {"completion": "2026-12-02T03:10:07Z", "created": "2026-12-02T03:00:00Z",
+                       "name": "backup-daily-29936340", "succeeded": 1,
+                       "uid": "2c65e45b-a9ce-4f8e-93c5-9e4387b236b4"},
+        "boot_id": m.OLD_BOOT, "contract_mutated": False, "current_count": 36,
+        "engine_observations": [
+            {"volume": row["volume_name"], "volume_uid": row["volume_uid"], "engine_uid": row["engine_uid"],
+             "accepted_true_spec_sha256": row["true_spec_sha256"],
+             "current_false_spec_sha256": row["false_spec_sha256"],
+             "only_delta_from_accepted_engine_spec": "disableFrontend:true->false",
+             "dormant_detached_ticket_endpoint_free_original_two_stopped_copies": True}
+            for row in sorted(pairs, key=lambda row: row["volume_name"])],
+        "fresh_snapshot_started": False, "full_preflight_accepted": False, "historical_count": 37,
+        "host_disruption_started": False, "install_accepted": False,
+        "install_refusal": "Exact post-retention engine disableFrontend=true required",
+        "live_scope_public_unit_absent": True, "native_epoch": m.INSTALL_REFUSAL_BINDING["native_epoch"],
+        "native_uid": 0, "no_active_all_namespace_consumers_or_csi_attachment": True,
+        "observer_source_sha256": m.INSTALL_REFUSAL_BINDING["observer_source_sha256"],
+        "only_retired_kindle_absent": True, "other_storage_binding_drift": [], "read_only_api": True,
+        "schema": m.INSTALL_REFUSAL_BINDING["schema"], "storage_mutated": False}
+
+
 def retirement_fixture(row):
     """Protocol-only metadata derived from the synthetic original row, not private path reads."""
     inv = {
@@ -218,10 +247,10 @@ def retirement_fixture(row):
 def contract_fixture():
     """Only the two new synthetic fields; bootstrap tests reuse these exact validator fixtures."""
     value = continuity_fixture()[0]
-    value["engine_pairs"] = copy.deepcopy(m.POST_RETENTION_ENGINE_PAIRS)
+    value["engine_pairs"] = copy.deepcopy(m.DORMANT_ENGINE_PAIRS)
     for pair in value["engine_pairs"]:
         row = next(row for row in value["fresh_storage"] if row["name"] == pair["volume_name"])
-        row["engines"][0]["spec_sha256"] = pair["current_spec_sha256"]
+        row["engines"][0]["spec_sha256"] = pair["true_spec_sha256"]
     predecessor = {
         "scope_id": m.PREDECESSOR_SCOPE, "source_sha256": m.PREDECESSOR_SOURCE,
         "contract_sha256": "a" * 64, "state_sha256": "b" * 64, "state_canonical_sha256": "c" * 64,
@@ -625,6 +654,35 @@ class TransitionEvidenceTests(unittest.TestCase):
                     self.assertRaises(RuntimeError):
                 self.evidence(value)
 
+    def test_exact_refusal_witness_bytes_and_provenance_cannot_be_substituted_or_relabelled(self):
+        value = refusal_witness_fixture()
+        raw = m.canonical(value) + b"\n"
+        self.assertEqual(m.sha(raw), m.INSTALL_REFUSAL_BINDING["sha256"])
+        with patch.object(m, "INSTALL_REFUSAL_WITNESS", REPO / ".validation-scratch" / "inert-refusal.json"), \
+                patch.object(Path, "lstat", return_value=SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=0)), \
+                patch.object(m, "read", return_value=raw) as reader, \
+                patch.object(m.time, "time", side_effect=AssertionError("No freshness relabelling")):
+            self.assertEqual(m.install_refusal_evidence(m.INSTALL_REFUSAL_BINDING), value)
+            reader.assert_called_once_with(m.INSTALL_REFUSAL_WITNESS, 0o444)
+            with patch.object(m, "read", return_value=raw + b" "), \
+                    self.assertRaisesRegex(RuntimeError, "witness bytes changed"):
+                m.install_refusal_evidence(m.INSTALL_REFUSAL_BINDING)
+            for key, replacement in (("native_uid", False), ("observer_source_sha256", "0" * 64)):
+                with self.subTest(key=key), self.assertRaisesRegex(RuntimeError, "immutable install-refusal"):
+                    m.install_refusal_evidence({**m.INSTALL_REFUSAL_BINDING, key: replacement})
+        for field in ("native_epoch", "boot_id", "observer_source_sha256", "install_accepted",
+                      "only_retired_kindle_absent", "other_storage_binding_drift", "engine_observations",
+                      "backup_job", "read_only_api"):
+            changed = copy.deepcopy(value)
+            if field == "engine_observations":
+                changed[field][0]["current_false_spec_sha256"] = "0" * 64
+            elif field == "backup_job":
+                changed[field]["uid"] = "replacement"
+            else:
+                changed[field] = None
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                m.validate_install_refusal_witness(changed)
+
 
 class StorageContinuityTests(unittest.TestCase):
     def setUp(self):
@@ -639,13 +697,25 @@ class StorageContinuityTests(unittest.TestCase):
         self.original_hashes = {
             row["name"]: row["engines"][0]["spec_sha256"] for row in self.plan["storage"]
             if row["name"] in m.POST_RETENTION_ORIGINAL_HASHES}
-        self.witness = transition_witness_fixture(self.value["engine_pairs"], self.original_hashes)
+        historical_pairs = [
+            {"volume_name": row["volume_name"], "volume_uid": row["volume_uid"],
+             "engine_name": row["engine_name"], "engine_uid": row["engine_uid"],
+             "historical_disable_frontend": False, "current_disable_frontend": True,
+             "historical_spec_sha256": row["false_spec_sha256"], "current_spec_sha256": row["true_spec_sha256"]}
+            for row in self.value["engine_pairs"] if row["volume_name"] in m.ENGINE_EXCEPTIONS]
+        self.witness = transition_witness_fixture(historical_pairs, self.original_hashes)
         self.raw_witness = json.dumps(self.witness, sort_keys=True, indent=2).encode() + b"\n"
         self.binding = {**m.POST_RETENTION_BINDING, "sha256": m.sha(self.raw_witness)}
         self.value["post_retention_witness"] = self.binding
+        self.refusal = refusal_witness_fixture(self.value["engine_pairs"])
+        self.raw_refusal = m.canonical(self.refusal) + b"\n"
+        self.refusal_binding = {**m.INSTALL_REFUSAL_BINDING, "sha256": m.sha(self.raw_refusal)}
+        self.value["install_refusal_witness"] = self.refusal_binding
         for name, replacement in (("POST_RETENTION_BINDING", self.binding),
-                                  ("POST_RETENTION_ENGINE_PAIRS", copy.deepcopy(self.value["engine_pairs"])),
-                                  ("POST_RETENTION_ORIGINAL_HASHES", self.original_hashes)):
+                                  ("POST_RETENTION_ENGINE_PAIRS", historical_pairs),
+                                  ("POST_RETENTION_ORIGINAL_HASHES", self.original_hashes),
+                                  ("DORMANT_ENGINE_PAIRS", copy.deepcopy(self.value["engine_pairs"])),
+                                  ("INSTALL_REFUSAL_BINDING", self.refusal_binding)):
             pin = patch.object(m, name, replacement)
             self.addCleanup(pin.stop)
             pin.start()
@@ -653,6 +723,10 @@ class StorageContinuityTests(unittest.TestCase):
                                   side_effect=lambda binding: m.validate_transition_witness(self.witness))
         self.addCleanup(transition.stop)
         transition.start()
+        refusal = patch.object(m, "install_refusal_evidence",
+                               side_effect=lambda binding: m.validate_install_refusal_witness(self.refusal))
+        self.addCleanup(refusal.stop)
+        refusal.start()
         evidence = patch.object(m, "retirement_evidence", return_value=self.retirement)
         self.addCleanup(evidence.stop)
         evidence.start()
@@ -679,16 +753,33 @@ class StorageContinuityTests(unittest.TestCase):
         self.old.snapshot_attachment_gate.assert_called_once_with(self.policy, self.api)
         self.old.m.quarantine_state.assert_called_once()
 
-    def test_only_exact_post_retention_true_not_inferred_historical_false_is_accepted(self):
-        self.assertEqual(self.validate()["detached_two_clean"], 36)
-        self.engine["spec"]["disableFrontend"] = False
-        with self.assertRaises(RuntimeError):
-            self.validate()
-        context = SimpleNamespace(plan=self.plan, policy=self.policy, api=self.api)
-        with patch.object(m, "HISTORICAL_APPROVAL", self.approval), \
-                patch.object(m, "historical_readonly", return_value=(self.old, context, {})), \
-                self.assertRaisesRegex(RuntimeError, "Exact native post-retention engine boolean"):
-            m.observe_storage_continuity()
+    def test_both_witnessed_states_per_engine_allow_all_sixteen_safe_reconciliations(self):
+        before_plan = m.canonical(self.plan)
+        for flags in itertools.product((False, True), repeat=4):
+            for pair, flag in zip(self.value["engine_pairs"], flags):
+                engine = next(row for row in self.inventory["engines.longhorn.io"]
+                              if row["spec"]["volumeName"] == pair["volume_name"])
+                engine["spec"]["disableFrontend"] = flag
+            before_inventory = m.canonical(self.inventory)
+            with self.checked_transition_observer(), self.subTest(flags=flags):
+                # The original contract snapshot is True; current may safely be either exact spec.
+                self.assertEqual(self.validate()["detached_two_clean"], 36)
+                observed = m.observe_storage_continuity()
+                self.assertEqual(m.storage_continuity(observed, self.plan, self.policy, self.old, self.api)
+                                 ["detached_two_clean"], 36)
+            self.assertEqual(m.canonical(self.plan), before_plan)
+            self.assertEqual(m.canonical(self.inventory), before_inventory)
+        # A contract freshly observed at all-False also permits runtime reconciliation to all-True.
+        for engine in self.inventory["engines.longhorn.io"]:
+            if engine["spec"]["volumeName"] in m.DORMANT_ENGINES:
+                engine["spec"]["disableFrontend"] = False
+        with self.checked_transition_observer():
+            observed = m.observe_storage_continuity()
+            for engine in self.inventory["engines.longhorn.io"]:
+                if engine["spec"]["volumeName"] in m.DORMANT_ENGINES:
+                    engine["spec"]["disableFrontend"] = True
+            self.assertEqual(m.storage_continuity(observed, self.plan, self.policy, self.old, self.api)
+                             ["detached_two_clean"], 36)
 
     def test_fresh_contract_observer_uses_actual_inventory_and_validates_before_returning(self):
         context = SimpleNamespace(plan=self.plan, policy=self.policy, api=self.api)
@@ -707,9 +798,12 @@ class StorageContinuityTests(unittest.TestCase):
         with patch.object(m, "HISTORICAL_APPROVAL", self.approval), \
                 patch.object(m, "historical_readonly", return_value=(self.old, context, {})), \
                 patch.object(m, "transition_evidence", side_effect=transition_reader), \
+                patch.object(m, "install_refusal_evidence", side_effect=refusal_reader), \
                 patch.object(m, "POST_RETENTION_WITNESS", REPO / ".validation-scratch" / "inert-witness.json"), \
+                patch.object(m, "INSTALL_REFUSAL_WITNESS", REPO / ".validation-scratch" / "inert-refusal.json"), \
                 patch.object(Path, "lstat", return_value=SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=0)), \
-                patch.object(m, "read", side_effect=lambda path, mode: self.raw_witness if mode == 0o444 else
+                patch.object(m, "read", side_effect=lambda path, mode: (
+                    self.raw_refusal if path == m.INSTALL_REFUSAL_WITNESS else self.raw_witness) if mode == 0o444 else
                              self.fail("Transition proof must use exact public0444")) as reader, \
                 patch.object(m, "command", side_effect=AssertionError("No native command")), \
                 patch.object(m, "exclusive", side_effect=AssertionError("No publication")):
@@ -722,20 +816,23 @@ class StorageContinuityTests(unittest.TestCase):
             self.assertEqual(observed, self.value)
             self.assertEqual(m.storage_continuity(observed, self.plan, self.policy, self.old, self.api)
                              ["detached_two_clean"], 36)
-            self.assertEqual(reader.call_count, 2)
+            self.assertEqual(reader.call_count, 4)
         for name in self.original_hashes:
             self.assertEqual(next(row for row in observed["fresh_storage"] if row["name"] == name),
                              next(row for row in self.plan["storage"] if row["name"] == name))
         self.assertEqual(m.canonical([self.plan, self.inventory]), before)
 
-    def test_real_observer_rejects_third_delta_spec_uid_and_old_media_sure_exemptions(self):
+    def test_real_observer_rejects_third_delta_spec_uid_and_unwitnessed_media_sure_specs(self):
         for change in ("third", "spec", "uid", *self.original_hashes):
             self.setUp()
             if change in self.original_hashes or change == "third":
                 name = change if change in self.original_hashes else "fixture-volume-00"
                 engine = next(row for row in self.inventory["engines.longhorn.io"]
                               if row["spec"]["volumeName"] == name)
-                engine["spec"]["disableFrontend"] = not engine["spec"]["disableFrontend"]
+                if change == "third":
+                    engine["spec"]["disableFrontend"] = not engine["spec"]["disableFrontend"]
+                else:
+                    engine["spec"]["image"] = "unwitnessed-media-sure-image"
             elif change == "spec":
                 self.engine["spec"]["image"] = "unreviewed-spec"
             else:
@@ -744,7 +841,8 @@ class StorageContinuityTests(unittest.TestCase):
                 m.observe_storage_continuity()
 
     def test_real_observer_rejects_wrong_bytes_malformed_and_missing_transition_binding(self):
-        for change in ("bytes", "malformed", "missing", "binding"):
+        for change in ("bytes", "malformed", "missing", "binding",
+                       "refusal-bytes", "refusal-malformed", "refusal-missing", "refusal-binding"):
             self.setUp()
             if change == "bytes":
                 self.raw_witness += b" "
@@ -754,17 +852,55 @@ class StorageContinuityTests(unittest.TestCase):
                 self.binding["sha256"] = m.sha(self.raw_witness)
             elif change == "missing":
                 del self.value["post_retention_witness"]
-            else:
+            elif change == "binding":
                 self.binding["source_sha256"] = "0" * 64
+            elif change == "refusal-bytes":
+                self.raw_refusal += b" "
+            elif change == "refusal-malformed":
+                self.refusal["engine_observations"][0]["current_false_spec_sha256"] = "0" * 64
+                self.raw_refusal = m.canonical(self.refusal) + b"\n"
+                self.refusal_binding["sha256"] = m.sha(self.raw_refusal)
+            elif change == "refusal-missing":
+                del self.value["install_refusal_witness"]
+            else:
+                self.value["install_refusal_witness"] = {**self.refusal_binding, "boot_id": NEW_BOOT}
             with self.checked_transition_observer(), self.subTest(change=change), self.assertRaises(RuntimeError):
-                if change == "missing":
+                if change in ("missing", "refusal-missing", "refusal-binding"):
                     m.storage_continuity(self.value, self.plan, self.policy, self.old, self.api)
                 else:
                     m.observe_storage_continuity()
 
+    def test_both_state_hash_pins_and_actual_flag_hash_binding_cannot_be_tampered(self):
+        for name in m.DORMANT_ENGINES:
+            for field in ("false_spec_sha256", "true_spec_sha256", "historical_spec_sha256",
+                          "historical_disable_frontend", "engine_uid", "volume_uid"):
+                self.setUp()
+                pair = next(row for row in self.value["engine_pairs"] if row["volume_name"] == name)
+                pair[field] = (not pair[field]) if field == "historical_disable_frontend" else "0" * 64
+                with self.subTest(name=name, field=field), self.assertRaises(RuntimeError):
+                    self.validate()
+        self.setUp()
+        snapshot = self.old.storage_snapshot
+        for flag in (False, True):
+            self.engine["spec"]["disableFrontend"] = flag
+            pair = next(row for row in self.value["engine_pairs"] if row["volume_name"] == self.target)
+
+            def mismatched_snapshot(policy, api):
+                result = snapshot(policy, api)
+                next(row for row in result if row["name"] == self.target)["engines"][0]["spec_sha256"] = \
+                    pair[("false" if flag else "true") + "_spec_sha256"]
+                return result
+
+            with patch.object(self.old, "storage_snapshot", side_effect=mismatched_snapshot), \
+                    self.subTest(flag=flag), self.assertRaisesRegex(RuntimeError, "flag/hash"):
+                self.validate()
+
     def test_all_four_dormant_volume_frontends_and_csi_consumers_are_rechecked(self):
         for name in m.DORMANT_ENGINES:
             self.setUp()
+            for engine in self.inventory["engines.longhorn.io"]:
+                if engine["spec"]["volumeName"] in m.DORMANT_ENGINES:
+                    engine["spec"]["disableFrontend"] = False
             volume = next(row for row in self.inventory["volumes.longhorn.io"]
                           if row["metadata"]["name"] == name)
             volume["spec"]["disableFrontend"] = True
@@ -814,38 +950,56 @@ class StorageContinuityTests(unittest.TestCase):
                 self.validate()
 
     def test_absent_nonboolean_or_unapproved_pair_fails(self):
-        for flag in (None, 0, 1, "false"):
-            self.engine["spec"]["disableFrontend"] = flag
-            with self.subTest(flag=flag), self.assertRaises(RuntimeError):
+        for name in m.DORMANT_ENGINES:
+            engine = next(row for row in self.inventory["engines.longhorn.io"] if row["spec"]["volumeName"] == name)
+            for flag in (None, 0, 1, "false", "true"):
+                engine["spec"]["disableFrontend"] = flag
+                with self.subTest(name=name, flag=flag), self.assertRaises(RuntimeError):
+                    self.validate()
+            del engine["spec"]["disableFrontend"]
+            with self.subTest(name=name, flag="missing"), self.assertRaises(RuntimeError):
                 self.validate()
-        del self.engine["spec"]["disableFrontend"]
-        with self.assertRaises(RuntimeError):
-            self.validate()
+            engine["spec"]["disableFrontend"] = True
         self.setUp()
         pair = self.value["engine_pairs"][0]
-        pair["historical_disable_frontend"], pair["current_disable_frontend"] = True, False
+        pair["historical_disable_frontend"] = not pair["historical_disable_frontend"]
         with self.assertRaises(RuntimeError):
             self.validate()
 
     def test_active_frontend_tickets_attachment_start_or_dirty_copy_fail(self):
-        for change in ("endpoint", "running", "ticket", "attached", "copy", "node"):
+        for name, flag, change in itertools.product(m.DORMANT_ENGINES, (False, True),
+                ("endpoint", "running", "ticket", "attached", "copy", "node", "engine-start",
+                 "engine-rebuild", "replica-failed", "replica-missing")):
             self.setUp()
+            engine = next(row for row in self.inventory["engines.longhorn.io"] if row["spec"]["volumeName"] == name)
+            engine["spec"]["disableFrontend"] = flag
+            volume = next(row for row in self.inventory["volumes.longhorn.io"] if row["metadata"]["name"] == name)
+            attachment = next(row for row in self.inventory["volumeattachments.longhorn.io"]
+                              if row["metadata"]["name"] == name)
+            copy_row = next(row for row in self.inventory["replicas.longhorn.io"] if row["spec"]["volumeName"] == name)
             if change == "endpoint":
-                self.engine["status"]["endpoint"] = "active"
+                engine["status"]["endpoint"] = "active"
             elif change == "running":
-                self.engine["status"]["currentState"] = "running"
+                engine["status"]["currentState"] = "running"
             elif change == "ticket":
-                self.inventory["volumeattachments.longhorn.io"][0]["spec"]["attachmentTickets"] = {"new": {}}
+                attachment["spec"]["attachmentTickets"] = {"new": {}}
             elif change == "attached":
-                self.inventory["volumes.longhorn.io"][0]["status"]["state"] = "attached"
+                volume["status"]["state"] = "attached"
             elif change == "node":
-                self.engine["spec"]["nodeID"] = "rishik-worker1"
+                engine["spec"]["nodeID"] = "rishik-worker1"
+            elif change.startswith("engine-"):
+                engine["status"]["starting" if change == "engine-start" else "rebuilding"] = True
+            elif change == "replica-failed":
+                copy_row["spec"]["failedAt"] = "failed"
+            elif change == "replica-missing":
+                self.inventory["replicas.longhorn.io"].remove(copy_row)
             else:
-                self.inventory["replicas.longhorn.io"][0]["status"]["rebuilding"] = True
-            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                copy_row["status"]["rebuilding"] = True
+            with self.subTest(name=name, flag=flag, change=change), self.assertRaises(RuntimeError):
                 self.validate()
 
     def test_all_namespace_consumers_including_terminating_pending_are_rejected(self):
+        self.engine["spec"]["disableFrontend"] = False
         self.inventory["persistentvolumes"] = [{
             "metadata": {"name": "target-pv", "uid": "fixture-other-pv"}, "spec": {"csi": {
                 "driver": "driver.longhorn.io", "volumeHandle": self.target}}}]
@@ -1377,21 +1531,23 @@ class ContractTests(unittest.TestCase):
         b.validate_contract(contract, files, NOW)
         m.contract_scope(contract, policy, NOW)
 
-    def test_exact_post_cleanup_decision_rejects_old_missing_extra_or_foreign_authority(self):
+    def test_exact_dormant_states_decision_rejects_old_missing_extra_or_foreign_authority(self):
         files = {name: (REPO / name).read_bytes().replace(b"\r\n", b"\n") for name in b.SOURCE_FILES}
-        for change in ("old-decision", "missing", "extra", "scope", "v3-schema"):
+        for change in ("old-decision", "v4-decision", "missing", "extra", "scope", "v3-schema", "v4-schema"):
             contract, policy = fixture()
             contract["source_hashes"] = b.installed_hashes(files)
             if change == "old-decision":
                 contract["authorization"]["decision"] = "authorize_exact_three_engine_contract"
+            elif change == "v4-decision":
+                contract["authorization"]["decision"] = "authorize_exact_post_cleanup_contract"
             elif change == "missing":
                 del contract["authorization"]["decision"]
             elif change == "extra":
                 contract["authorization"]["allow_other_engine"] = True
             elif change == "scope":
-                contract["scope_id"] = contract["authorization"]["scope_id"] = "86a6eb4b864a43f38c23e22de0857245"
+                contract["scope_id"] = contract["authorization"]["scope_id"] = "6a1cd12cb2024c068f2a24f062d79268"
             else:
-                contract["schema"] = "controller-maintenance-v3"
+                contract["schema"] = "controller-maintenance-v4" if change == "v4-schema" else "controller-maintenance-v3"
             with self.subTest(change=change):
                 with self.assertRaises(RuntimeError):
                     m.contract_scope(contract, policy, NOW)
@@ -2743,40 +2899,43 @@ class NativeFilesystemTests(unittest.TestCase):
             self.assertFalse((self.directory / "never-installed-live").exists())
 
     def test_actual_immutable_transition_read_is_public0444_historical_and_fail_closed(self):
-        witness = self.directory / "transition.json"
-        raw = json.dumps(transition_witness_fixture(), sort_keys=True, indent=2).encode() + b"\n"
-        m.exclusive(witness, raw, 0o444)
-        before = (m.protected_metadata(witness.lstat()), witness.read_bytes())
-        with patch.object(m, "POST_RETENTION_WITNESS", witness), \
-                patch.object(m.time, "time", side_effect=AssertionError("Historical epoch is not freshness")), \
-                patch.object(m, "command", side_effect=AssertionError("No native command")), \
-                patch.object(m, "exclusive", side_effect=AssertionError("No publication")):
-            self.assertEqual(m.transition_evidence(m.POST_RETENTION_BINDING), transition_witness_fixture())
-            self.assertEqual(before, (m.protected_metadata(witness.lstat()), witness.read_bytes()))
-            with patch.object(m, "POST_RETENTION_WITNESS", self.directory / "missing.json"), \
-                    self.assertRaises(FileNotFoundError):
-                m.transition_evidence(m.POST_RETENTION_BINDING)
-            self.directory.chmod(0o777)
-            try:
-                with self.assertRaisesRegex(RuntimeError, "Unprotected post-retention witness ancestor"):
-                    m.transition_evidence(m.POST_RETENTION_BINDING)
-            finally:
-                self.directory.chmod(0o700)
-            for mode in (0o600, 0o644):
-                witness.chmod(mode)
-                with self.subTest(mode=mode), self.assertRaisesRegex(RuntimeError, "ownership/type/mode changed"):
-                    m.transition_evidence(m.POST_RETENTION_BINDING)
-            witness.chmod(0o444)
-            link = self.directory / "linked-transition.json"
-            link.symlink_to(witness)
-            with patch.object(m, "POST_RETENTION_WITNESS", link), \
-                    self.assertRaisesRegex(RuntimeError, "ownership/type/mode changed"):
-                m.transition_evidence(m.POST_RETENTION_BINDING)
-            witness.chmod(0o600)
-            witness.write_bytes(raw + b" ")
-            witness.chmod(0o444)
-            with self.assertRaisesRegex(RuntimeError, "witness bytes changed"):
-                m.transition_evidence(m.POST_RETENTION_BINDING)
+        for path_constant, binding, reader, value in (
+                ("POST_RETENTION_WITNESS", m.POST_RETENTION_BINDING, m.transition_evidence, transition_witness_fixture()),
+                ("INSTALL_REFUSAL_WITNESS", m.INSTALL_REFUSAL_BINDING,
+                 m.install_refusal_evidence, refusal_witness_fixture())):
+            witness = self.directory / (path_constant + ".json")
+            raw = (json.dumps(value, sort_keys=True, indent=2).encode() if path_constant == "POST_RETENTION_WITNESS"
+                   else m.canonical(value)) + b"\n"
+            m.exclusive(witness, raw, 0o444)
+            before = (m.protected_metadata(witness.lstat()), witness.read_bytes())
+            with patch.object(m, path_constant, witness), self.subTest(witness=path_constant), \
+                    patch.object(m.time, "time", side_effect=AssertionError("Historical epoch is not freshness")), \
+                    patch.object(m, "command", side_effect=AssertionError("No native command")), \
+                    patch.object(m, "exclusive", side_effect=AssertionError("No publication")):
+                self.assertEqual(reader(binding), value)
+                self.assertEqual(before, (m.protected_metadata(witness.lstat()), witness.read_bytes()))
+                with patch.object(m, path_constant, self.directory / "missing.json"), self.assertRaises(FileNotFoundError):
+                    reader(binding)
+                self.directory.chmod(0o777)
+                try:
+                    with self.assertRaisesRegex(RuntimeError, "Unprotected .* witness ancestor"):
+                        reader(binding)
+                finally:
+                    self.directory.chmod(0o700)
+                for mode in (0o600, 0o644):
+                    witness.chmod(mode)
+                    with self.subTest(mode=mode), self.assertRaisesRegex(RuntimeError, "ownership/type/mode changed"):
+                        reader(binding)
+                witness.chmod(0o444)
+                link = self.directory / ("linked-" + witness.name)
+                link.symlink_to(witness)
+                with patch.object(m, path_constant, link), self.assertRaisesRegex(RuntimeError, "ownership/type/mode changed"):
+                    reader(binding)
+                witness.chmod(0o600)
+                witness.write_bytes(raw + b" ")
+                witness.chmod(0o444)
+                with self.assertRaisesRegex(RuntimeError, "witness bytes changed"):
+                    reader(binding)
 
     @contextmanager
     def historical_fixture(self):

@@ -60,13 +60,13 @@ def fixture_contract(files):
         "reviewed_plex_downtime": [], "impact": "isolated source-only fixture",
     }
     return {
-        "schema": "controller-maintenance-v4", "scope_id": b.SCOPE, "node": b.NODE,
+        "schema": "controller-maintenance-v5", "scope_id": b.SCOPE, "node": b.NODE,
         "old_boot_id": b.OLD_BOOT, "expected_kernel": b.KERNEL, "cluster_uid": b.CLUSTER_UID,
         "node_bindings": bindings, "plan": plan, "plan_sha256": b.sha(b.canonical(plan)),
         "source_hashes": hashes,
         "token_confirmation": {"method": "operator-private-decrypt-exact-source-match",
                                "confirmed": True, "source_stat": token, "confirmed_epoch": 2},
-        "authorization": {"decision": "authorize_exact_post_cleanup_contract",
+        "authorization": {"decision": "authorize_exact_dormant_engine_boolean_states",
                           "retirement_decision": "delete_kindle_data_and_backups", "scope_id": b.SCOPE},
         "native_acceptance": {"source_hashes_sha256": b.sha(b.canonical(hashes)),
                               "accepted": True, "platform": "linux-root", "zero_skips": True,
@@ -245,20 +245,21 @@ class ContractAndTokenGuards(unittest.TestCase):
                 patch.object(Path, "lstat", side_effect=AssertionError("pure guards must not stat paths")):
             self.assertIs(b.validate_contract(self.contract, self.files, 3), self.contract)
 
-    def test_v4_storage_and_predecessor_fields_are_required_without_legacy_authority(self):
+    def test_v5_storage_and_predecessor_fields_are_required_without_legacy_authority(self):
         for field in ("storage_continuity", "predecessor"):
             changed = copy.deepcopy(self.contract)
             del changed[field]
             with self.subTest(field=field), self.assertRaisesRegex(RuntimeError, "field set"):
                 b.validate_contract(changed, self.files, 3)
-        for schema in ("controller-maintenance-v1", "controller-maintenance-v2", "controller-maintenance-v3"):
+        for schema in ("controller-maintenance-v1", "controller-maintenance-v2",
+                       "controller-maintenance-v3", "controller-maintenance-v4"):
             changed = copy.deepcopy(self.contract)
             changed["schema"] = schema
             with self.subTest(schema=schema), self.assertRaisesRegex(RuntimeError, "Foreign controller scope"):
                 b.validate_contract(changed, self.files, 3)
         changed = copy.deepcopy(self.contract)
         changed["authorization"]["decision"] = "authorize_controller_only_path"
-        with self.assertRaisesRegex(RuntimeError, "post-cleanup"):
+        with self.assertRaisesRegex(RuntimeError, "dormant engine states"):
             b.validate_contract(changed, self.files, 3)
 
     def test_exact_retirement_authority_cannot_be_missing_substituted_or_extended(self):
@@ -281,11 +282,11 @@ class ContractAndTokenGuards(unittest.TestCase):
         changed = copy.deepcopy(self.contract)
         changed["storage_continuity"]["engine_pairs"].append(
             copy.deepcopy(changed["storage_continuity"]["engine_pairs"][0]))
-        with self.assertRaisesRegex(RuntimeError, "Exactly the two post-retention Paperless data/export engines"):
+        with self.assertRaisesRegex(RuntimeError, "Exactly the four witnessed dormant engines"):
             b.validate_contract(changed, self.files, 3)
         changed = copy.deepcopy(self.contract)
         pair = changed["storage_continuity"]["engine_pairs"][0]
-        pair["current_disable_frontend"] = pair["historical_disable_frontend"]
+        pair["false_spec_sha256"] = pair["true_spec_sha256"]
         with self.assertRaisesRegex(RuntimeError, "engine identity/boolean"):
             b.validate_contract(changed, self.files, 3)
         changed = copy.deepcopy(self.contract)
