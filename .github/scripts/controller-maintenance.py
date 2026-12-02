@@ -20,7 +20,7 @@ import time
 from types import MethodType, SimpleNamespace
 
 
-SCOPE = "8b3b3d98f3b042f483f9110236a64510"
+SCOPE = "c7e151209a4748e88ade6b557265eeed"
 NODE = "rishik-controller"
 OLD_BOOT = "565fa086-99fe-45f7-9236-fc96a644625d"
 KERNEL = "7.0.0-44-generic"
@@ -162,6 +162,49 @@ INSTALL_REFUSAL_BINDING = {
     "native_uid": 0,
     "native_epoch": 1796186243.8017948,
     "boot_id": OLD_BOOT,
+}
+SIX_DORMANT_ENGINES = {
+    **DORMANT_ENGINES,
+    "pvc-b56f0329-67e2-4d37-a1c1-78486160f4e9": (
+        "980d6fda-a925-4227-903a-6693a75fb9a1", "638c2cc9-0071-4fcc-9b3e-7c8da32587e1"),
+    "pvc-c3948220-2682-43e6-a3ff-4d5c9a349851": (
+        "1051d1ad-39b7-472b-9ba9-c64a4e7ba898", "cbaa2849-41de-4ef2-a10b-ca7a5407f638"),
+}
+SIX_DORMANT_ENGINE_PAIRS = [
+    *DORMANT_ENGINE_PAIRS,
+    *({"volume_name": name, "volume_uid": SIX_DORMANT_ENGINES[name][0], "engine_name": name + "-e-0",
+       "engine_uid": SIX_DORMANT_ENGINES[name][1], "historical_disable_frontend": False,
+       "historical_spec_sha256": false_hash, "false_spec_sha256": false_hash, "true_spec_sha256": true_hash}
+      for name, false_hash, true_hash in (
+          ("pvc-b56f0329-67e2-4d37-a1c1-78486160f4e9",
+           "b69a22f1ed79d1cf93b8398726956a453bd987d1f70192e1baa5b76845b81dce",
+           "d46de401651ef015ef638b2588a01d993361c841d837a78a9b6fe17d68f96260"),
+          ("pvc-c3948220-2682-43e6-a3ff-4d5c9a349851",
+           "09bd1a5536ffd68b2914483a2151f908e3a77dd2919dafa58c32965f2df30073",
+           "5fc952c2167c2ee0b3a886549f4a9c3f48cc5e0aa81ae2d71b98730e18062e40"),
+      )),
+]
+SIX_RETENTION_BEFORE_WITNESS = Path(
+    "/var/lib/node-maintenance-preservation/six-detached-retention-before-witness-dec02-r1.json")
+SIX_RETENTION_AFTER_WITNESS = Path(
+    "/var/lib/node-maintenance-preservation/six-detached-retention-after-witness-dec02-r1.json")
+SIX_RETENTION_BINDING = {
+    "before": {
+        "schema": "six-detached-retention-before-witness-v1",
+        "path": "/var/lib/node-maintenance-preservation/six-detached-retention-before-witness-dec02-r1.json",
+        "sha256": "2dd1e2112e49c871acc3c9ea55bc3fcace3dec953d6a5dc3e039cf7d438c8bae",
+        "source_sha256": "630cb7eaf32a34de0e65bb47bf4d3770bae6774ce28172cb2b7d29fc4aef4ebe",
+        "native_uid": 0, "native_epoch": 1796191729.3076205,
+    },
+    "after": {
+        "schema": "six-detached-retention-after-witness-v1",
+        "path": "/var/lib/node-maintenance-preservation/six-detached-retention-after-witness-dec02-r1.json",
+        "sha256": "0a8728b4c3b0e070f7bdd411b7f47fbea7d1000e2e42592f17621d69bb0fc93c",
+        "source_sha256": "01ead4150a598ca48776923592219a6a89f51fc05e063befb32217559ee76e5f",
+        "actor_sha256": "1322a2fb38589670b65837c08ab6a8181b03a9ec93acc6bfe64a64c3c685da1c",
+        "before_sha256": "2dd1e2112e49c871acc3c9ea55bc3fcace3dec953d6a5dc3e039cf7d438c8bae",
+        "native_uid": 0, "native_epoch": 1796195659.885104,
+    },
 }
 STORAGE_RESOURCES = ("volumes.longhorn.io", "engines.longhorn.io", "replicas.longhorn.io",
                      "volumeattachments.longhorn.io")
@@ -741,8 +784,9 @@ def named_storage(rows):
 def validate_storage_contract(value):
     require(set(value) == {"schema", "historical_plan_sha256", "historical_storage_sha256",
                            "proof_sha256", "native_controller_blob", "fresh_storage", "engine_pairs",
-                           "retirement", "post_retention_witness", "install_refusal_witness"}
-            and value["schema"] == "controller-storage-continuity-v5"
+                           "retirement", "post_retention_witness", "install_refusal_witness",
+                           "six_retention_witnesses"}
+            and value["schema"] == "controller-storage-continuity-v6"
             and value["historical_plan_sha256"] == HISTORICAL_APPROVAL
             and hash_value(value["historical_storage_sha256"])
             and value["proof_sha256"] == STORAGE_PROOFS
@@ -753,6 +797,8 @@ def validate_storage_contract(value):
             "Exact immutable post-retention transition witness required")
     require(canonical(value["install_refusal_witness"]) == canonical(INSTALL_REFUSAL_BINDING),
             "Exact immutable install-refusal witness required")
+    require(canonical(value["six_retention_witnesses"]) == canonical(SIX_RETENTION_BINDING),
+            "Exact immutable six-retention before/after witnesses required")
     volumes = named_storage(value["fresh_storage"])
     require(len(volumes) == 36 and RETIRED_VOLUME not in volumes and list(volumes) == sorted(volumes),
             "Exact ordered 36-volume post-Kindle storage binding")
@@ -771,23 +817,23 @@ def validate_storage_contract(value):
                         and all(isinstance(child[key], str) and child[key]
                                 for key in fields - {"spec_sha256"}), "Incomplete fresh child binding")
     pairs = value["engine_pairs"]
-    require(isinstance(pairs, list) and len(pairs) == 4
-            and {row.get("volume_name") for row in pairs} == set(DORMANT_ENGINES),
-            "Exactly the four witnessed dormant engines required")
+    require(isinstance(pairs, list) and len(pairs) == 6
+            and {row.get("volume_name") for row in pairs} == set(SIX_DORMANT_ENGINES),
+            "Exactly the six witnessed dormant engines required")
     for pair in pairs:
         require(set(pair) == {"volume_name", "volume_uid", "engine_name", "engine_uid",
                               "historical_spec_sha256", "historical_disable_frontend",
                               "false_spec_sha256", "true_spec_sha256"},
                 "Unsupported engine continuity field")
         name = pair["volume_name"]
-        volume_uid, engine_uid = DORMANT_ENGINES[name]
+        volume_uid, engine_uid = SIX_DORMANT_ENGINES[name]
         require(pair["volume_uid"] == volume_uid and pair["engine_uid"] == engine_uid
                 and pair["engine_name"] == name + "-e-0"
                 and type(pair["historical_disable_frontend"]) is bool
                 and all(hash_value(pair[key]) for key in (
                     "historical_spec_sha256", "false_spec_sha256", "true_spec_sha256"))
                 and canonical(pair) == canonical(next(
-                    row for row in DORMANT_ENGINE_PAIRS if row["volume_name"] == name)),
+                    row for row in SIX_DORMANT_ENGINE_PAIRS if row["volume_name"] == name)),
                 "Unapproved engine identity/boolean pair")
         row = volumes.get(name)
         require(row is not None and row["uid"] == volume_uid
@@ -905,6 +951,102 @@ def install_refusal_evidence(binding):
     raw = read(INSTALL_REFUSAL_WITNESS, 0o444)
     require(sha(raw) == binding["sha256"], "Immutable install-refusal witness bytes changed")
     return validate_install_refusal_witness(json.loads(raw))
+
+
+def validate_six_retention_witnesses(before, after):
+    """Historical cleanup facts only; never current physical or full-preflight authority."""
+    for phase, value in (("before", before), ("after", after)):
+        binding = SIX_RETENTION_BINDING[phase]
+        require(isinstance(value, dict)
+                and all(value.get(key) == binding[key] for key in ("schema", "source_sha256", "native_epoch"))
+                and type(value.get("native_uid")) is int and value["native_uid"] == 0
+                and value.get("mutation_performed") is False,
+                "Malformed immutable six-retention native witness")
+        rows = value.get("engine_witnesses")
+        require(isinstance(rows, list) and len(rows) == 6
+                and {row.get("volume") for row in rows} == set(SIX_DORMANT_ENGINES),
+                "Exact six-retention engine witnesses required")
+        for row in rows:
+            pair = next(pair for pair in SIX_DORMANT_ENGINE_PAIRS if pair["volume_name"] == row["volume"])
+            flag = phase == "after"
+            require(row.get("volume_uid") == pair["volume_uid"] and row.get("engine") == pair["engine_name"]
+                    and row.get("engine_uid") == pair["engine_uid"]
+                    and row.get("current_disableFrontend") is flag
+                    and row.get("false_spec_sha256") == pair["false_spec_sha256"]
+                    and row.get("true_spec_sha256") == pair["true_spec_sha256"]
+                    and row.get("historical_projection_sha256") == pair[("true" if flag else "false") + "_spec_sha256"],
+                    "Immutable six-retention engine identity/projected hash changed")
+            raw = row.get("raw_engine_spec")
+            require(isinstance(raw, dict) and raw.get("disableFrontend") is flag,
+                    "Explicit immutable six-retention engine boolean required")
+            spec = {key: item for key, item in raw.items()
+                    if key not in ("nodeID", "desireState", "replicaAddressMap", "upgradedReplicaAddressMap")}
+            require(all(sha(canonical({**spec, "disableFrontend": state_flag})) == pair[state + "_spec_sha256"]
+                        for state, state_flag in (("false", False), ("true", True)))
+                    and (not flag or row.get("before_disableFrontend") is False
+                         and row.get("raw_engine_spec_sha256") == sha(canonical(raw))),
+                    "Immutable six-retention raw/projected specs changed")
+    require(before.get("preliminary_only") is True and before.get("physical_acceptance") is False
+            and before.get("prior_pure_io_validator", {}).get("accepted") is True
+            and after.get("before_sha256") == SIX_RETENTION_BINDING["before"]["sha256"]
+            and after.get("actor_sha256") == SIX_RETENTION_BINDING["after"]["actor_sha256"]
+            and after.get("cleanup_scope_accepted") is True and after.get("full_controller_preflight") is False
+            and after.get("physical_freshness_applies_only_at_this_capture") is True
+            and after.get("excluded_finance_exact_before_match") is True
+            and canonical(after.get("excluded_finance")) == canonical(before.get("excluded_finance"))
+            and after.get("strict_https") == {
+                "https://plex.homelab/identity": 200, "https://sure.homelab/": 200, "https://vault.homelab/": 200},
+            "Immutable six-retention completion/provenance changed")
+    storage = after.get("current_storage", {})
+    require(len(storage) == 36 and RETIRED_VOLUME not in storage
+            and set(storage) == {row["name"] for row in storage.values()}
+            and all(storage[row["volume_name"]]["uid"] == row["volume_uid"]
+                    and storage[row["volume_name"]]["engines"] == [{
+                        "name": row["engine_name"], "uid": row["engine_uid"], "spec_sha256": row["true_spec_sha256"]}]
+                    for row in SIX_DORMANT_ENGINE_PAIRS),
+            "Immutable six-retention complete storage binding changed")
+    keys = ("paperless-data", "paperless-media", "paperless-export",
+            "paperless-consume", "cooklang-config", "sure-recovery")
+    journals, native = after.get("journals"), after.get("latest_native_check", {})
+    require(isinstance(journals, list) and [row.get("key") for row in journals] == list(keys)
+            and all(epoch(row.get("completed_epoch")) and hash_value(row.get("sha256")) for row in journals)
+            and all(left["completed_epoch"] < right["completed_epoch"] for left, right in zip(journals, journals[1:]))
+            and native.get("schema") == "six-detached-check-r3-v1"
+            and type(native.get("native_uid")) is int and native["native_uid"] == 0
+            and native.get("read_only") is True and native.get("cluster_uid") == CLUSTER_UID
+            and native.get("source_sha256") == after["actor_sha256"]
+            and hash_value(before.get("full_binding_sha256"))
+            and native.get("full_bindings_sha256") == before["full_binding_sha256"]
+            and set(native.get("rows", {})) == set(keys)
+            and all(row.get("target_present") is False
+                    and row.get("reclaim") == ("Delete" if key == "cooklang-config" else "Retain")
+                    for key, row in native["rows"].items()),
+            "Immutable six-retention journal/native claim policy changed")
+    physical = after.get("physical_inputs", {})
+    require(set(physical) == {"check", "worker1", "worker2"}
+            and epoch(native.get("started_epoch")) and epoch(native.get("captured_epoch"))
+            and all(epoch(row.get("started_epoch")) and epoch(row.get("captured_epoch"))
+                    and hash_value(row.get("sha256"))
+                    and journals[-1]["completed_epoch"] < row["started_epoch"] <= row["captured_epoch"]
+                    <= native["started_epoch"] for row in physical.values())
+            and native["started_epoch"] <= native["captured_epoch"] <= after["native_epoch"],
+            "Immutable six-retention physical capture did not follow all six completions")
+    return before, after
+
+
+def six_retention_evidence(binding):
+    require(canonical(binding) == canonical(SIX_RETENTION_BINDING),
+            "Exact immutable six-retention before/after witnesses required")
+    values = []
+    for phase, path in (("before", SIX_RETENTION_BEFORE_WITNESS), ("after", SIX_RETENTION_AFTER_WITNESS)):
+        for ancestor in path.parents:
+            info = ancestor.lstat()
+            require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not stat.S_IMODE(info.st_mode) & 0o022,
+                    "Unprotected six-retention witness ancestor")
+        raw = read(path, 0o444)
+        require(sha(raw) == binding[phase]["sha256"], "Immutable six-retention witness bytes changed")
+        values.append(json.loads(raw))
+    return validate_six_retention_witnesses(*values)
 
 
 def validate_predecessor_contract(value):
@@ -1151,6 +1293,7 @@ def storage_continuity(value, plan, policy, old, api):
     validate_storage_contract(value)
     transition_evidence(value["post_retention_witness"])
     install_refusal_evidence(value["install_refusal_witness"])
+    six_retention_evidence(value["six_retention_witnesses"])
     require(policy.get("_cold_profile") == "worker1" and policy["storage_namespace"] == "storage"
             and old.WORKER == "rishik-worker1" and old.PEER == "rishik-worker2",
             "Exact historical worker1 storage observer required; no policy/default fallback")
@@ -1196,9 +1339,9 @@ def storage_continuity(value, plan, policy, old, api):
             if key != "engines" or name not in pairs:
                 require(historical[key] == approved[key] == actual[key],
                         "Unapproved volume/replica/engine/data-directory binding drift")
-        if name not in DORMANT_ENGINES:
+        if name not in SIX_DORMANT_ENGINES:
             continue
-        volume_uid, engine_uid = DORMANT_ENGINES[name]
+        volume_uid, engine_uid = SIX_DORMANT_ENGINES[name]
         engine_name = name + "-e-0"
         require(historical["uid"] == volume_uid
                 and len(historical["engines"]) == len(actual["engines"]) == 1
@@ -1244,12 +1387,12 @@ def storage_continuity(value, plan, policy, old, api):
     claims, pvs, pods = api.items("persistentvolumeclaims"), api.items("persistentvolumes"), api.items("pods")
     targets = {row["metadata"]["name"] for row in pvs
                if row["spec"].get("csi", {}).get("driver") == "driver.longhorn.io"
-               and row["spec"]["csi"].get("volumeHandle") in DORMANT_ENGINES}
+               and row["spec"]["csi"].get("volumeHandle") in SIX_DORMANT_ENGINES}
     consumers = {(row["metadata"]["namespace"], row["metadata"]["name"]) for row in claims
                  if row["spec"].get("volumeName") in targets}
     require(not any(pod["status"].get("phase") not in ("Succeeded", "Failed") and
                     any((pod["metadata"]["namespace"], mount.get("persistentVolumeClaim", {}).get("claimName"))
-                        in consumers or mount.get("csi", {}).get("volumeHandle") in DORMANT_ENGINES
+                        in consumers or mount.get("csi", {}).get("volumeHandle") in SIX_DORMANT_ENGINES
                         or mount.get("persistentVolume", {}).get("volumeName") in targets
                         for mount in pod["spec"].get("volumes", [])) for pod in pods),
             "Approved dormant volume has an active all-namespace consumer")
@@ -1312,7 +1455,7 @@ def controller_plan(plan, policy, sources, now):
 def contract_scope(value, policy, now):
     require(CONTRACT_FIELDS <= set(value) <= CONTRACT_FIELDS | {"token_metadata"},
             "Unsupported controller contract fields")
-    require(value["schema"] == "controller-maintenance-v5" and value["scope_id"] == SCOPE
+    require(value["schema"] == "controller-maintenance-v6" and value["scope_id"] == SCOPE
             and value["node"] == NODE and value["old_boot_id"] == OLD_BOOT
             and value["expected_kernel"] == KERNEL, "Foreign controller scope")
     sources = value["source_hashes"]
@@ -1322,7 +1465,7 @@ def contract_scope(value, policy, now):
                         ("recovery.py", "controller-encrypted-recovery.py"),
                         ("host.py", "node-maintenance-host.py")):
         require(sources[alias] == sources["bundle/.github/scripts/" + name], "Installed alias drift")
-    require(value["authorization"] == {"decision": "authorize_exact_dormant_engine_boolean_states", "scope_id": SCOPE,
+    require(value["authorization"] == {"decision": "authorize_exact_witnessed_six_engine_continuity_if_needed", "scope_id": SCOPE,
                                        "retirement_decision": "delete_kindle_data_and_backups"},
             "New controller-only authorization required")
     validate_storage_contract(value["storage_continuity"])
@@ -1613,7 +1756,7 @@ def observe_storage_continuity():
     fresh = old.storage_snapshot(policy, api)
     historical, current = named_storage(plan["storage"]), named_storage(fresh)
     pairs = []
-    for pair in DORMANT_ENGINE_PAIRS:
+    for pair in SIX_DORMANT_ENGINE_PAIRS:
         name = pair["volume_name"]
         engine = api.get("engines.longhorn.io", policy["storage_namespace"], pair["engine_name"])
         flag = engine["spec"].get("disableFrontend")
@@ -1626,12 +1769,13 @@ def observe_storage_continuity():
                     "spec_sha256": pair[("true" if flag else "false") + "_spec_sha256"]}],
                 "Native historical/fresh engine does not match immutable dormant witnesses")
         pairs.append(dict(pair))
-    result = {"schema": "controller-storage-continuity-v5", "historical_plan_sha256": HISTORICAL_APPROVAL,
+    result = {"schema": "controller-storage-continuity-v6", "historical_plan_sha256": HISTORICAL_APPROVAL,
               "historical_storage_sha256": sha(canonical(plan["storage"])),
               "proof_sha256": dict(STORAGE_PROOFS), "native_controller_blob": LONGHORN_CONTROLLER_BLOB,
               "fresh_storage": fresh, "engine_pairs": pairs, "retirement": dict(RETIREMENT_BINDING),
               "post_retention_witness": dict(POST_RETENTION_BINDING),
-              "install_refusal_witness": dict(INSTALL_REFUSAL_BINDING)}
+              "install_refusal_witness": dict(INSTALL_REFUSAL_BINDING),
+              "six_retention_witnesses": copy.deepcopy(SIX_RETENTION_BINDING)}
     storage_continuity(result, plan, policy, old, api)
     return result
 
@@ -1713,7 +1857,7 @@ def readonly_preflight(contract, files, *, source_root=None):
         context.nginx_config_inventory()
         context.nginx_execution_binding()
     verified_sources()
-    return {"schema": "controller-readonly-preflight-v5", "scope_id": SCOPE,
+    return {"schema": "controller-readonly-preflight-v6", "scope_id": SCOPE,
             "contract_sha256": context.contract_sha, "read_only": True, "health": result,
             "lifecycle_constructed": False, "runtime_loaded": False, "attempt_accepted": False}
 

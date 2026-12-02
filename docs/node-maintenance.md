@@ -1547,7 +1547,10 @@ must pass genuine controller/worker gates before any future deployment.
 ## Dedicated guarded controller lifecycle (held source only)
 
 `controller-maintenance.py` is the separate controller-only OS/headless/reboot
-executor for distinct unissued v5 successor scope `8b3b3d98f3b042f483f9110236a64510`.
+executor for distinct unissued v6 successor scope `c7e151209a4748e88ade6b557265eeed`.
+The [six-engine successor](#v6-exact-six-engine-successor-source-only) below is
+the current source contract. The following v5 and earlier interfaces/receipts
+are preserved history, not instructions to replay their issued scopes.
 It does not remove the
 ordinary runner's controller-selector rejection. Its only target is
 `rishik-controller`: Ubuntu 26.04, installed kernel `7.0.0-44-generic`,
@@ -1560,6 +1563,8 @@ health selects the existing worker1 **read-only preserved-two-copy observer**:
 both exact historical copies, cleared `salvageRequested=false`, detached
 engines and absent consumers must remain valid. Missing/replaced/extra copies
 fail closed. The ordinary legacy one-copy/salvage observer remains unchanged.
+
+### Preserved contract history through v5
 
 The parent reports 391 native cases accepted for the prior final-v4 source
 and an **inert** installation of scope `87b8f32c4034445ca93c8bf3b97069cc`.
@@ -2434,3 +2439,148 @@ artifacts, not acceptance of this changed parser or a deployment of scope 827.
 
 RKE2's documented precedence is at
 <https://docs.rke2.io/install/configuration#multiple-config-files>.
+
+### V6 exact six-engine successor (source only)
+
+The user selected `authorize_six_pending_retention_cleanups` and conditionally
+`authorize_exact_witnessed_six_engine_continuity_if_needed`. The parent completed
+all six native cleanups through their own normal detach and authenticated the
+final after witness. All six final engine flags were True, including original
+Paperless consume and Cooklang engines outside v5's four-engine set, establishing
+the condition. No flag changes are authorized to satisfy a controller contract.
+The source-only successor has a separate worktree
+`files\worktrees\controller-six-retention-v6`, branch
+`fix/controller-six-retention-v6`, and fresh scope
+`c7e151209a4748e88ade6b557265eeed`. Its base is exact accepted v5 source
+`6e0e21946dd4be1a5839a70e1af3060e52f957e3`; the parent's native488 acceptance
+and every prior source, package, scope, clock, journal and receipt stay historical.
+Neither that acceptance nor either cleanup witness is v6 full-preflight authority.
+
+The schemas are `controller-maintenance-v6`, `controller-storage-continuity-v6`
+and `controller-readonly-preflight-v6`. The exact authorization object is:
+
+```json
+{
+  "decision": "authorize_exact_witnessed_six_engine_continuity_if_needed",
+  "scope_id": "c7e151209a4748e88ade6b557265eeed",
+  "retirement_decision": "delete_kindle_data_and_backups"
+}
+```
+
+The pure validator rejects v5/older schemas and decisions. The new
+`storage_continuity.six_retention_witnesses` must exactly equal the source-pinned
+`SIX_RETENTION_BINDING` (`before` and `after`); `engine_pairs` must exactly
+contain `SIX_DORMANT_ENGINE_PAIRS` for all six identities, never a generic
+Boolean exemption. Existing `post_retention_witness`, `install_refusal_witness`,
+all four previous pair/hash/history bindings and exact Kindle retirement proof
+remain mandatory. The original historical37/current36 mapping, approval/storage
+digests and every other storage row remain exact.
+
+Both newly required native witnesses must be single-link regular root0444 files
+with real root-owned, non-group/world-writable directory ancestors:
+
+| Phase | Native path | SHA256 |
+|---|---|---|
+| Before | `/var/lib/node-maintenance-preservation/six-detached-retention-before-witness-dec02-r1.json` | `2dd1e2112e49c871acc3c9ea55bc3fcace3dec953d6a5dc3e039cf7d438c8bae` |
+| After | `/var/lib/node-maintenance-preservation/six-detached-retention-after-witness-dec02-r1.json` | `0a8728b4c3b0e070f7bdd411b7f47fbea7d1000e2e42592f17621d69bb0fc93c` |
+
+Before schema `six-detached-retention-before-witness-v1` binds source
+`630cb7eaf32a34de0e65bb47bf4d3770bae6774ce28172cb2b7d29fc4aef4ebe`,
+UID0, epoch1796191729.3076205. After schema
+`six-detached-retention-after-witness-v1` binds source
+`01ead4150a598ca48776923592219a6a89f51fc05e063befb32217559ee76e5f`,
+actor/native-check source
+`1322a2fb38589670b65837c08ab6a8181b03a9ec93acc6bfe64a64c3c685da1c`,
+UID0, epoch1796195659.885104 and the exact before raw hash. The reader
+authenticates both immutable byte streams before validating their original
+identity/Boolean/projected-spec facts. No helper installation or receipt
+rewriting is performed.
+
+The after receipt binds the six completed journal hash chains, native36-volume
+check, original pairs/claim/PV/backup/newer-snapshot guards, excluded-finance
+before/after equality and strict Plex/Sure/Vault HTTPS200. The physical09 inputs
+started after the sixth completion. Their timestamps are checked only as
+**historical ordering**: `full_controller_preflight=false` remains False and
+physical freshness applies only at capture. No clock is read, retimed or used
+to authorize a later physical observation. The actual complete preflight must
+still obtain every unchanged fresh API/backend/disk/copy/host/health/fence check.
+
+The added bindings are:
+
+| Volume / engine | Volume UID | Engine UID |
+|---|---|---|
+| `pvc-b56f0329-67e2-4d37-a1c1-78486160f4e9` / same name plus `-e-0` | `980d6fda-a925-4227-903a-6693a75fb9a1` | `638c2cc9-0071-4fcc-9b3e-7c8da32587e1` |
+| `pvc-c3948220-2682-43e6-a3ff-4d5c9a349851` / same name plus `-e-0` | `1051d1ad-39b7-472b-9ba9-c64a4e7ba898` | `cbaa2849-41de-4ef2-a10b-ca7a5407f638` |
+
+Their complete projected-spec False/True SHA256 pairs are:
+
+```text
+Paperless consume False/original
+b69a22f1ed79d1cf93b8398726956a453bd987d1f70192e1baa5b76845b81dce
+Paperless consume True
+d46de401651ef015ef638b2588a01d993361c841d837a78a9b6fe17d68f96260
+Cooklang False/original
+09bd1a5536ffd68b2914483a2151f908e3a77dd2919dafa58c32965f2df30073
+Cooklang True
+5fc952c2167c2ee0b3a886549f4a9c3f48cc5e0aa81ae2d71b98730e18062e40
+```
+
+Projection omits **only** the historical observer's `nodeID`, `desireState`,
+`replicaAddressMap`, `upgradedReplicaAddressMap`. Raw full-spec hashes in the
+after receipt are separately verified, never confused with those projected
+hashes. Runtime admission requires an explicit Boolean, the complete
+corresponding projected hash and the same original UID; independently deriving
+the other Boolean must also produce its exact pinned hash. Missing/malformed
+flags, third specs, unrelated fields and foreign/recreated engines are rejected.
+Both states require all existing detached/stopped, ticket/endpoint/consumer/CSI
+and original-two-healthy-stopped-copy conditions. Cooklang retains its original
+**Delete** PV reclaim policy; the other five retain **Retain**. Existing exact
+claim/PV-spec hashing forbids changing Delete to Retain as a normalization.
+No new policy/default/worker/general-engine exception is introduced.
+
+Staged loading and packaging interfaces are unchanged:
+`readonly_preflight(contract, files)` defaults to the authenticated
+`installed/controller.py` stage, or takes explicit `source_root=`.
+Bootstrap still requires `--source-root`; it must never import from an absent
+live scope. Build a **new** v6 contract from `observe_storage_continuity()` and
+the other complete fresh inputs, not an edited/relabelled v5 contract.
+Canonical packaging uses exactly19 Git-blob LF payloads /22 installed hashes
+and `controller-source-manifest-v1`. Load bootstrap and all `SOURCE_FILES`
+from the new commit's Git blobs; run `source_manifest(files)`,
+`installed_hashes(files)`, `package_bytes(files)`, then
+`unpack_sources(data, sha(data))` and assert exact Git-byte roundtrip.
+Compute `sha(canonical(installed_hashes(files)))` and use
+`write_local_package(exclusive_new_path, data)` for a distinct local archive.
+Windows CRLF checkout hashes are not canonical source bindings.
+Proofs remain external protected inputs, not extra archive payloads.
+
+Local Windows results: controller **140 cases, 116 passed, 24 native skips**;
+bootstrap **40 cases, 30 passed, 10 native skips**; cipher **11 cases, 2 passed,
+9 native skips**; aggregate **301 cases, 285 passed, 16 native skips**.
+Unique total **492 cases, 433 passed, 59 skips**. Ordinary main separately
+passes **41/41**, already included in the aggregate. Focused controller
+storage/evidence/contract tests pass **47/47**, bootstrap contract tests
+**14/14**, also included, not extra acceptance cases.
+
+Three focused portable methods and one isolated native-root method were added.
+Existing actual observer-to-continuity regressions now cover all64 independent
+Boolean combinations, both directions across a contract snapshot, and all six
+engines' unchanged malformed-flag/dormant/consumer/CSI/replica protections.
+New cases authenticate both source-pinned witness streams, distinguish raw and
+projected specs, reject consume/Cooklang UID/spec/fresh-running drift and
+preserve Cooklang's Delete policy. Tests use explicitly synthetic hash pins and
+unique project-local fixtures, not production witness paths, APIs or credentials.
+The new native case requires real Linux-root ownership and protected ancestors
+and tests both files' missing/mode/symlink/byte changes without commands or any
+live-scope writes. The actual downloaded before/after hashes and pure witness
+semantics were separately checked locally without opening native paths.
+
+Run the same aggregate/main/controller/bootstrap/cipher source commands above
+in the parent's genuine isolated Linux-root/systemd acceptance environment;
+the existing GET-only native SSH/timer observation still needs its operational
+manager. Do not fake platform/root or waive skips. New expected unique count
+is492; this source change claims **no v6 native acceptance or complete
+controller preflight**. Original827 existing-inode fencing, historical sources,
+encrypted recovery, source modes, client/admission/startup guards and all
+health/physical/storage/reservation safeguards remain unchanged. Other runtime
+drift must still fail closed; the parent alone handles any later native work.
