@@ -1867,7 +1867,8 @@ validate_predecessor_contract(value)    # pure field validation; no native I/O
 historical_readonly()                   # authenticated old, readonly coordinator, original state
 observe_storage_continuity()            # genuine new storage_continuity field; not authorization
 observe_predecessor()                   # genuine new predecessor field; no journal write
-readonly_preflight(contract, files)     # native read-only full health before installation
+readonly_preflight(contract, files, source_root=None)  # optional keyword-only authenticated stage root
+preflight_source_tree(root, sources)   # protected read-only source/inode binding; never live ROOT
 retirement_evidence(binding)            # immutable historical intent/proof, no freshness relabelling
 retirement_backend(intent)              # pinned read-only native backend, no Actor/CLI
 ```
@@ -1892,6 +1893,65 @@ exec and the exact authenticated retirement backend enumerator, never
 general exec or a maintenance dispatcher. The existing historical actor is
 not added to the fixed 19-member payload or copied/reinstalled. No source cache,
 snapshot, journal, ConfigMap or unit is published by preflight.
+
+#### Staged source sibling-import correction
+
+The parent genuinely accepted commit `526f3c7c` on Linux root with **482 cases,
+zero skips**; package `41496d10`, source mapping `52e78bab` and native source
+receipt `f3c25ab1` remain immutable historical evidence. The subsequent actual
+complete v4 r1 preflight failed before output or installation: compiled
+`node-maintenance.py` immediately reads sibling `node-maintenance-host.py`,
+but its synthetic filename incorrectly pointed into the still-uninstalled
+live scope. Source acceptance did not prove this staged integration.
+
+The corrected `readonly_preflight(contract, files, *, source_root=None)` binds
+compiled filenames and the read-only context's source root to the **existing
+authenticated staged alias/bundle tree**, not the future live `ROOT`. With no
+keyword, the root is `Path(__file__).parent`. Therefore the parent's existing
+`c.readonly_preflight(contract, files)` remains unchanged when `c` is
+hash-verified and loaded from the stage's `installed/controller.py`. For a
+different loader location, pass `source_root=<absolute protected installed-stage
+directory>` explicitly. There is no search, live-root fallback, extraction,
+mkdir, source publication or invented host hash.
+
+The stage must be a separate absolute root0700 directory with root-owned,
+real non-writable ancestors, the exact three aliases and 19 `bundle/` files,
+source files root0444 and private bundle directories0700. Existing protected
+source reads authenticate all22 contract hashes before execution. The actual
+main module's `HOST` and **raw `HOST_BYTES`** must match the bound staged
+sibling and the supplied canonical bytes. Root/source inode and metadata
+bindings are rechecked after compilation, during the existing identity/source
+gate and before returning the receipt. Source replacement, missing/wrong
+siblings, unsafe modes/ancestors, symlinks and a live-scope source root fail
+closed. All complete health, storage, freshness, historical, token and
+predecessor checks remain in the same path; no lifecycle/runtime/journal
+constructor or state writer is introduced.
+
+The bootstrap's pure `lifecycle_guards(contract, files)` has no physical stage
+location. Its native archive-based **`install` CLI now requires
+`--source-root <absolute authenticated installed-stage directory>`** and
+forwards that keyword to the same preflight before any installation intent or
+directory creation. `manifest`, `package`, `launcher`, and contract fields,
+scope/schema/authorization and storage exceptions are unchanged. Do not pass
+the live scope or merely a directory containing the tar.
+
+Correction validation on Windows is **134 controller cases, 111 passed,
+23 native skips**; **40 bootstrap cases, 30 passed, 10 native skips**;
+**11 cipher cases, 2 passed, 9 native skips**; and the unchanged **301-case
+aggregate, 285 passed, 16 native skips**. The unique total is **486 cases,
+428 passed, 58 skips**; the separately rerun 41-case main class is already
+included. These are local results, not new native acceptance.
+The portable regression executes the actual top-level main/sibling import
+against a unique project-local stage, with only ownership/native observations
+represented as explicit fixtures. Two additional Linux-root cases use real
+protected0444 sources, source/inode reads and imports with no permission
+mocks: correct staged loading without live-root/state/cache publication, and
+wrong mode/bytes/missing/symlink/same-byte-inode-race refusal. Their external
+health/fence observations are inert fixtures, not live preflight proof.
+The bootstrap regression confirms explicit stage forwarding and failure
+before any installation. No new test accesses a real historical/live scope,
+API, systemd, host, storage or credential path. The parent must separately
+accept this corrected source and rerun actual complete native preflight.
 
 The issued historical `cold_register` installer wrote **all six bound bundle
 members as root0600**, unlike the new controller's root0444 source layout.
@@ -2185,7 +2245,7 @@ receipt. Copy-protocol source tests are not live GPG/snapshot or restore
 acceptance. The parent controller-only integration/native-acceptance task
 therefore remains held even when this local source implementation passes.
 
-V4 local Windows validation runs the existing entry points separately:
+Historical v4 pre-correction Windows validation ran the existing entry points separately:
 controller **131 cases, 110 passed, 21 native skips**; bootstrap **39 cases,
 29 passed, 10 native skips**; encrypted recovery **11 cases, 2 passed,
 9 native skips**; unchanged ordinary aggregate **301 cases, 285 passed,

@@ -12,7 +12,8 @@ The operator supplies the complete immutable contract and independent current
 Linux-root acceptance. launcher prints an isolated Python argv that checks stage
 ownership, inode, boot and digest BEFORE compiling the staged bootstrap. Append
 install --package ... --package-sha256 ... --contract ... --contract-sha256 ...
---bootstrap-sha256 ... to that argv. Install creates private source directories
+--bootstrap-sha256 ... --source-root ... to that argv. The source root is the
+separate protected staged alias/bundle tree, not the live scope. Install creates private source directories
 and an empty public recovery-metadata scope, not units or lifecycle grants.
 The v4 contract binds the exact completed Kindle retirement, immutable post-retention
 Paperless data/export transition witness and unchanged failed predecessor. Native install runs the same
@@ -879,6 +880,7 @@ def main():
     install.add_argument("--contract", type=Path, required=True)
     install.add_argument("--contract-sha256", required=True)
     install.add_argument("--bootstrap-sha256", required=True)
+    install.add_argument("--source-root", type=Path, required=True)
     validate = commands.add_parser("validate")
     validate.add_argument("--contract-sha256", required=True)
     launcher = commands.add_parser("launcher")
@@ -911,7 +913,7 @@ def main():
         require(hex_sha(args.contract_sha256) and sha(canonical(contract)) == args.contract_sha256,
                 "Staged contract digest changed")
         validate_contract(contract, files, time.time(), current)
-        lifecycle_guards(contract, files).readonly_preflight(contract, files)
+        lifecycle_guards(contract, files).readonly_preflight(contract, files, source_root=args.source_root)
         try:
             install_files(ROOT, files, contract, args.package_sha256, PUBLIC)
             result = validate_install(ROOT, args.contract_sha256, time.time(), token_metadata())

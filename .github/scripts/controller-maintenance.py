@@ -1565,7 +1565,23 @@ def compiled_source(data, filename, name):
     return result
 
 
-def readonly_preflight(contract, files):
+def preflight_source_tree(source_root, sources):
+    require(source_root.is_absolute() and ".." not in source_root.parts
+            and source_root != ROOT and ROOT not in source_root.parents,
+            "Preflight requires a separate absolute staged source tree, never the live scope")
+    for parent in (source_root, *source_root.parents):
+        meta = parent.lstat()
+        require(stat.S_ISDIR(meta.st_mode) and meta.st_uid == 0 and not stat.S_IMODE(meta.st_mode) & 0o022,
+                "Unprotected preflight source ancestor")
+    before = checked(source_root, 0o700, directory=True)
+    Lifecycle.sources(SimpleNamespace(root=source_root, contract={"source_hashes": sources}))
+    records = {name: protected_metadata(checked(source_root / name, 0o444)) for name in sources}
+    require(protected_metadata(before) == protected_metadata(checked(source_root, 0o700, directory=True)),
+            "Preflight staged source root changed")
+    return {"": protected_metadata(before), **records}
+
+
+def readonly_preflight(contract, files, *, source_root=None):
     """Native preinstall full-health gate using only explicitly bound observer methods."""
     require(os.name == "posix" and os.geteuid() == 0 and socket.gethostname() == NODE,
             "Native controller root read-only preflight required")
@@ -1579,14 +1595,26 @@ def readonly_preflight(contract, files):
     require(sources == contract["source_hashes"], "Preflight source bundle differs from contract")
     policy = json.loads(files["node-config/maintenance/policy.json"])
     contract_scope(contract, policy, time.time())
-    context = SimpleNamespace(root=ROOT, contract=contract, policy=policy, state={},
+    source_root = Path(__file__).parent if source_root is None else Path(source_root)
+    source_binding = preflight_source_tree(source_root, sources)
+    context = SimpleNamespace(root=source_root, contract=contract, policy=policy, state={},
                               contract_sha=sha(canonical(contract)))
+
+    def verified_sources():
+        require(sources == contract["source_hashes"], "Preflight source binding changed")
+        require(preflight_source_tree(source_root, sources) == source_binding,
+                "Preflight staged source inode/metadata changed")
+
     for attribute, name in (("h", "node-maintenance-host.py"), ("m", "node-maintenance.py"),
                             ("bootstrap", "controller-maintenance-bootstrap.py")):
         setattr(context, attribute, compiled_source(files[".github/scripts/" + name],
-                ROOT / "bundle/.github/scripts" / name, "controller_preflight_" + attribute))
+                source_root / "bundle/.github/scripts" / name, "controller_preflight_" + attribute))
+    require(context.m.HOST == source_root / "bundle/.github/scripts/node-maintenance-host.py"
+            and context.m.HOST_BYTES == files[".github/scripts/node-maintenance-host.py"],
+            "Preflight main sibling host differs from authenticated staged bytes")
+    verified_sources()
     context.m.kube = readonly_text_kube
-    context.sources = lambda: require(sources == contract["source_hashes"], "Preflight source binding changed")
+    context.sources = verified_sources
     context.validate_source_install = lambda: context.bootstrap.validate_token_confirmation(
         contract, context.bootstrap.token_metadata(TOKEN), time.time())
     for name in ("rows", "get", "matching", "identity", "cluster_lock", "historical_health", "native_workers",
@@ -1602,6 +1630,7 @@ def readonly_preflight(contract, files):
         context.boot_selection()
         context.nginx_config_inventory()
         context.nginx_execution_binding()
+    verified_sources()
     return {"schema": "controller-readonly-preflight-v4", "scope_id": SCOPE,
             "contract_sha256": context.contract_sha, "read_only": True, "health": result,
             "lifecycle_constructed": False, "runtime_loaded": False, "attempt_accepted": False}

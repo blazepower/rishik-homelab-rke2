@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import tarfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import uuid
 
 
@@ -208,6 +208,30 @@ class ContractAndTokenGuards(unittest.TestCase):
     def setUp(self):
         self.files = fixture_sources()
         self.contract = fixture_contract(self.files)
+
+    def test_native_install_forwards_explicit_stage_root_and_stops_before_any_install_on_preflight_failure(self):
+        data = b.package_bytes(self.files)
+        stage = lifecycle_fixtures.REPO / ".validation-scratch" / "never-created-bootstrap-stage"
+        preflight = Mock(side_effect=RuntimeError("fixture-preflight-stop"))
+        argv = [
+            "bootstrap.py", "install", "--package", "fixture-package.tar", "--package-sha256", b.sha(data),
+            "--contract", "fixture-contract.json", "--contract-sha256", b.sha(b.canonical(self.contract)),
+            "--bootstrap-sha256", b.sha(self.files[".github/scripts/controller-maintenance-bootstrap.py"]),
+            "--source-root", str(stage)]
+        with patch.object(b.sys, "argv", argv), \
+                patch.object(b, "native_identity", return_value=self.contract["token_confirmation"]["source_stat"]), \
+                patch.object(b, "private_directory"), \
+                patch.object(b, "read_regular",
+                             return_value=(self.files[".github/scripts/controller-maintenance-bootstrap.py"], None)), \
+                patch.object(b, "protected_stage", side_effect=lambda path:
+                             data if path.name == "fixture-package.tar" else b.canonical(self.contract)), \
+                patch.object(b, "lifecycle_guards", return_value=Mock(readonly_preflight=preflight)), \
+                patch.object(b, "install_files", side_effect=AssertionError("No source installation")) as install, \
+                self.assertRaisesRegex(RuntimeError, "fixture-preflight-stop"):
+            b.main()
+        preflight.assert_called_once_with(self.contract, self.files, source_root=stage)
+        install.assert_not_called()
+        self.assertFalse(stage.exists())
 
     def test_current_complete_source_only_contract_and_operator_provenance(self):
         self.assertIs(b.validate_contract(self.contract, self.files, 3), self.contract)

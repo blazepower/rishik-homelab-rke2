@@ -232,6 +232,66 @@ def contract_fixture():
     return {"storage_continuity": value, "predecessor": predecessor}
 
 
+def preflight_stage_fixture(stage):
+    stage.mkdir(mode=0o700)
+    files = {name: (REPO / name).read_bytes().replace(b"\r\n", b"\n") for name in m.MEMBERS}
+    payload = {"bundle/" + name: data for name, data in files.items()}
+    payload.update({alias: files[name] for alias, name in b.ALIASES.items()})
+    for name, data in payload.items():
+        path = stage / name
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.write_bytes(data)
+        path.chmod(0o444)
+    contract, _ = fixture()
+    contract["source_hashes"] = b.installed_hashes(files)
+    plan = contract["plan"]
+    plan["runner_sha256"] = contract["source_hashes"]["bundle/.github/scripts/node-maintenance.py"]
+    plan["policy_sha256"] = contract["source_hashes"]["bundle/node-config/maintenance/policy.json"]
+    contract["plan_sha256"] = m.sha(m.canonical(plan))
+    contract["native_acceptance"]["source_hashes_sha256"] = m.sha(m.canonical(contract["source_hashes"]))
+    c = m.compiled_source(files[".github/scripts/controller-maintenance.py"],
+                          stage / "controller.py", "isolated_staged_preflight")
+    return c, contract, files
+
+
+@contextmanager
+def inert_preflight_observations(c, stage, files):
+    """Only external health/fence observations are fixtures; source imports are real."""
+    observed = []
+
+    @contextmanager
+    def fence(binding, context):
+        observed.append("fence")
+        yield
+        observed.append("fence-rechecked")
+
+    def health(context, absent_lock=False):
+        assert absent_lock and context.root == stage and context.state == {}
+        assert Path(context.m.__file__) == stage / "bundle/.github/scripts/node-maintenance.py"
+        assert context.m.ROOT == stage / "bundle"
+        assert context.m.HOST_BYTES == files[".github/scripts/node-maintenance-host.py"]
+        assert c.sha(context.m.HOST_BYTES) == c.HOST_SHA
+        context.sources()
+        observed.append("full-health-fixture")
+        return {"fixture": True}
+
+    with ExitStack() as stack:
+        for item in (
+            patch.object(c.socket, "gethostname", return_value=c.NODE),
+            patch.object(c, "predecessor_fence", side_effect=fence),
+            patch.object(c.Lifecycle, "__init__", side_effect=AssertionError("No lifecycle constructor")),
+            patch.object(c.Lifecycle, "health", health),
+            patch.object(c.Lifecycle, "host_readiness", lambda context: observed.append("host")),
+            patch.object(c.Lifecycle, "boot_selection", lambda context: observed.append("boot")),
+            patch.object(c.Lifecycle, "nginx_config_inventory", lambda context: observed.append("nginx")),
+            patch.object(c.Lifecycle, "nginx_execution_binding", lambda context: observed.append("startup")),
+            patch.object(c, "command", side_effect=AssertionError("No native command")),
+            patch.object(c, "exclusive", side_effect=AssertionError("No publication")),
+        ):
+            stack.enter_context(item)
+        yield observed
+
+
 def nodes(contract, postboot=False):
     return [
         {"metadata": {"name": name, "uid": binding["uid"]}, "spec": {"unschedulable": name == m.NODE},
@@ -1026,6 +1086,9 @@ class StorageContinuityTests(unittest.TestCase):
         contract["native_acceptance"]["source_hashes_sha256"] = m.sha(m.canonical(contract["source_hashes"]))
         observed = []
         common = SimpleNamespace(
+            HOST=REPO / ".validation-scratch" / "preflight-context" /
+                 "bundle/.github/scripts/node-maintenance-host.py",
+            HOST_BYTES=files[".github/scripts/node-maintenance-host.py"],
             reviewed_plex_downtime=lambda policy, pods: contract["plan"]["reviewed_plex_downtime"],
             profile_policy=shared.profile_policy,
             health=lambda policy: observed.append("current-full-storage") or {"strict": True})
@@ -1041,7 +1104,8 @@ class StorageContinuityTests(unittest.TestCase):
             observed.append("fence-rechecked")
 
         with patch.object(m, "ROOT", REPO / ".validation-scratch" / "preflight-context"), \
-                patch.object(m.os, "name", "posix"), patch.object(m.os, "geteuid", return_value=0, create=True), \
+                patch.object(m, "preflight_source_tree", return_value={"fixture": True}), \
+                patch.object(m, "os", SimpleNamespace(name="posix", geteuid=lambda: 0)), \
                 patch.object(m.socket, "gethostname", return_value=m.NODE), \
                 patch.object(m, "compiled_source", side_effect=lambda data, path, name:
                              common if name.endswith("_m") else SimpleNamespace()), \
@@ -1056,14 +1120,14 @@ class StorageContinuityTests(unittest.TestCase):
                 patch.object(m.Lifecycle, "nginx_execution_binding"), \
                 patch.object(m, "command", side_effect=AssertionError("No live command")), \
                 patch.object(m, "exclusive", side_effect=AssertionError("No publication")):
-            result = m.readonly_preflight(contract, files)
+            result = m.readonly_preflight(contract, files, source_root=m.ROOT)
             self.assertEqual(observed, ["fence-held", "current-full-storage",
                                         "historical-full", "fence-rechecked"])
             self.assertFalse(result["lifecycle_constructed"])
             observed.clear()
             with patch.object(m.Lifecycle, "historical_health", side_effect=RuntimeError("storage mismatch")), \
                     self.assertRaisesRegex(RuntimeError, "storage mismatch"):
-                m.readonly_preflight(contract, files)
+                m.readonly_preflight(contract, files, source_root=m.ROOT)
             self.assertEqual(observed, ["fence-held", "current-full-storage"])
 
     def test_readonly_preflight_real_identity_uses_exact_native_version_query(self):
@@ -1085,6 +1149,9 @@ class StorageContinuityTests(unittest.TestCase):
         bootstrap = SimpleNamespace(token_metadata=Mock(return_value=contract["token_metadata"]),
                                     validate_token_confirmation=Mock())
         common = SimpleNamespace(
+            HOST=REPO / ".validation-scratch" / "preflight-real-identity" /
+                 "bundle/.github/scripts/node-maintenance-host.py",
+            HOST_BYTES=files[".github/scripts/node-maintenance-host.py"],
             reviewed_plex_downtime=lambda policy, pods: contract["plan"]["reviewed_plex_downtime"],
             profile_policy=shared.profile_policy, health=lambda policy: {"fixture": True})
         responses = {
@@ -1119,6 +1186,7 @@ class StorageContinuityTests(unittest.TestCase):
 
         patches = (
                 patch.object(m, "ROOT", REPO / ".validation-scratch" / "preflight-real-identity"),
+                patch.object(m, "preflight_source_tree", return_value={"fixture": True}),
                 patch.object(m, "os", SimpleNamespace(name="posix", geteuid=lambda: 0)),
                 patch.object(m.socket, "gethostname", return_value=m.NODE),
                 patch.object(m.platform, "machine", return_value="x86_64"),
@@ -1145,7 +1213,7 @@ class StorageContinuityTests(unittest.TestCase):
         with ExitStack() as stack:
             for item in patches:
                 stack.enter_context(item)
-            result = m.readonly_preflight(contract, files)
+            result = m.readonly_preflight(contract, files, source_root=m.ROOT)
         self.assertEqual(queries, list(responses))
         self.assertEqual(result["health"]["boot_id"], m.OLD_BOOT)
         self.assertFalse(result["lifecycle_constructed"])
@@ -2560,6 +2628,38 @@ class PreservedStorageObserverTests(unittest.TestCase):
         self.assertNotIn("_cold_profile", self.raw_policy)
 
 
+class StagedPreflightImportTests(unittest.TestCase):
+    def test_real_main_sibling_dependency_uses_loaded_stage_not_nonexistent_live_scope(self):
+        parent = Path.cwd() / ".validation-scratch"
+        parent.mkdir(mode=0o700, exist_ok=True)
+        directory = parent / ("portable-preflight-" + uuid.uuid4().hex)
+        directory.mkdir(mode=0o700)
+        try:
+            stage = directory / "installed"
+            c, contract, files = preflight_stage_fixture(stage)
+            missing_live = directory / "never-installed-live"
+            before = {path.relative_to(stage): path.read_bytes() for path in stage.rglob("*") if path.is_file()}
+            with patch.object(c, "ROOT", missing_live), \
+                    patch.object(c, "os", SimpleNamespace(name="posix", geteuid=lambda: 0)), \
+                    patch.object(c, "preflight_source_tree", return_value={"protocol-fixture": True}) as tree, \
+                    inert_preflight_observations(c, stage, files) as observed:
+                receipt = c.readonly_preflight(contract, files)
+                self.assertTrue(all(call.args[0] == stage for call in tree.call_args_list))
+            self.assertEqual(observed, ["fence", "full-health-fixture", "host", "boot", "nginx",
+                                        "startup", "fence-rechecked"])
+            self.assertFalse(receipt["lifecycle_constructed"])
+            self.assertFalse(receipt["runtime_loaded"])
+            self.assertFalse(missing_live.exists())
+            self.assertFalse(list(stage.rglob("__pycache__")))
+            self.assertEqual(before, {path.relative_to(stage): path.read_bytes()
+                                      for path in stage.rglob("*") if path.is_file()})
+        finally:
+            for path in directory.rglob("*"):
+                if path.is_file():
+                    path.chmod(0o600)
+            shutil.rmtree(directory)
+
+
 @unittest.skipUnless(os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() == 0,
                      "Actual Linux-root systemd observation required; no native status mocks")
 class NativeSystemdObservationTests(unittest.TestCase):
@@ -2587,6 +2687,60 @@ class NativeFilesystemTests(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.directory)
+
+    def test_actual_protected_staged_preflight_imports_sibling_without_live_root_or_state_writes(self):
+        stage = self.directory / "installed"
+        c, contract, files = preflight_stage_fixture(stage)
+        missing_live = self.directory / "never-installed-live"
+        before = {path.relative_to(stage): (m.protected_metadata(path.lstat()), path.read_bytes())
+                  for path in stage.rglob("*") if path.is_file()}
+        with patch.object(c, "ROOT", missing_live), inert_preflight_observations(c, stage, files) as observed:
+            receipt = c.readonly_preflight(contract, files)
+            self.assertEqual(observed, ["fence", "full-health-fixture", "host", "boot", "nginx",
+                                        "startup", "fence-rechecked"])
+            with self.assertRaisesRegex(RuntimeError, "never the live scope"):
+                c.readonly_preflight(contract, files, source_root=missing_live)
+        self.assertFalse(receipt["attempt_accepted"])
+        self.assertFalse(missing_live.exists())
+        self.assertFalse(list(stage.rglob("__pycache__")))
+        self.assertEqual(before, {path.relative_to(stage): (m.protected_metadata(path.lstat()), path.read_bytes())
+                                 for path in stage.rglob("*") if path.is_file()})
+
+    def test_actual_staged_sources_reject_wrong_host_modes_bytes_symlinks_and_import_inode_race(self):
+        for change in ("mode", "bytes", "missing", "symlink", "inode-race"):
+            stage = self.directory / change
+            c, contract, files = preflight_stage_fixture(stage)
+            host = stage / "bundle/.github/scripts/node-maintenance-host.py"
+            compiler = c.compiled_source
+
+            def compile_fixture(data, path, name):
+                if name.endswith("_m") and change == "inode-race":
+                    replacement = stage / "replacement-host"
+                    replacement.write_bytes(host.read_bytes())
+                    replacement.chmod(0o444)
+                    os.replace(replacement, host)
+                return compiler(data, path, name)
+
+            if change == "mode":
+                host.chmod(0o600)
+            elif change == "bytes":
+                host.chmod(0o600)
+                host.write_bytes(host.read_bytes() + b"\n")
+                host.chmod(0o444)
+            elif change == "missing":
+                host.unlink()
+            elif change == "symlink":
+                host.unlink()
+                host.symlink_to(stage / "host.py")
+            with patch.object(c, "ROOT", self.directory / "never-installed-live"), \
+                    patch.object(c, "compiled_source", side_effect=compile_fixture) as compiled, \
+                    inert_preflight_observations(c, stage, files) as observed, self.subTest(change=change):
+                with self.assertRaises((RuntimeError, FileNotFoundError)):
+                    c.readonly_preflight(contract, files, source_root=stage)
+                self.assertEqual(observed, [])
+                if change != "inode-race":
+                    compiled.assert_not_called()
+            self.assertFalse((self.directory / "never-installed-live").exists())
 
     def test_actual_immutable_transition_read_is_public0444_historical_and_fail_closed(self):
         witness = self.directory / "transition.json"
