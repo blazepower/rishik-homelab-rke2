@@ -2,7 +2,7 @@
 
 Package/manifest are local source operations. Install/validate require a separately
 accepted, root-protected Linux stage and the original controller boot. Verified
-lifecycle source supplies shared v3 contract guards and read-only preflight;
+lifecycle source supplies shared v4 contract guards and read-only preflight;
 neither operation provisions units, performs backup, or reboots.
 Interrupted installations retain their intent and residue and are never replayed.
 
@@ -14,8 +14,8 @@ ownership, inode, boot and digest BEFORE compiling the staged bootstrap. Append
 install --package ... --package-sha256 ... --contract ... --contract-sha256 ...
 --bootstrap-sha256 ... to that argv. Install creates private source directories
 and an empty public recovery-metadata scope, not units or lifecycle grants.
-The v3 contract binds the exact completed Kindle retirement, remaining storage
-continuity and unchanged failed predecessor. Native install runs the same
+The v4 contract binds the exact completed Kindle retirement, immutable post-retention
+Paperless data/export transition witness and unchanged failed predecessor. Native install runs the same
 constructor-free read-only storage/host preflight as lifecycle registration
 before creating source files.
 """
@@ -38,7 +38,7 @@ import time
 import types
 
 
-SCOPE = "86a6eb4b864a43f38c23e22de0857245"
+SCOPE = "6a1cd12cb2024c068f2a24f062d79268"
 NODE = "rishik-controller"
 ROOT = Path("/var/lib/node-maintenance-controller") / SCOPE
 PUBLIC = Path("/var/lib/node-maintenance-controller-public") / SCOPE
@@ -428,14 +428,14 @@ def validate_contract(contract, files, now, current_token=None):
             and set(contract) <= CONTRACT_FIELDS | {"token_metadata"},
             "Unsupported controller contract field set")
     refuse_credentials(contract)
-    require(contract["schema"] == "controller-maintenance-v3"
+    require(contract["schema"] == "controller-maintenance-v4"
             and contract["scope_id"] == SCOPE and contract["node"] == NODE
             and contract["old_boot_id"] == OLD_BOOT and contract["expected_kernel"] == KERNEL,
             "Foreign controller scope/boot/kernel")
     require(contract["authorization"] == {
-        "decision": "authorize_exact_three_engine_contract",
+        "decision": "authorize_exact_post_cleanup_contract",
         "retirement_decision": "delete_kindle_data_and_backups", "scope_id": SCOPE},
-        "Exact three-engine and completed Kindle retirement controller authorization required")
+        "Exact post-cleanup and completed Kindle retirement controller authorization required")
     hashes = installed_hashes(files)
     require(contract["source_hashes"] == hashes, "Installed source/contract binding mismatch")
     acceptance = contract["native_acceptance"]

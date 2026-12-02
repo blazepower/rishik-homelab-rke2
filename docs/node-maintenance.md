@@ -1547,7 +1547,7 @@ must pass genuine controller/worker gates before any future deployment.
 ## Dedicated guarded controller lifecycle (held source only)
 
 `controller-maintenance.py` is the separate controller-only OS/headless/reboot
-executor for distinct unissued v3 successor scope `86a6eb4b864a43f38c23e22de0857245`.
+executor for distinct unissued v4 successor scope `6a1cd12cb2024c068f2a24f062d79268`.
 It does not remove the
 ordinary runner's controller-selector rejection. Its only target is
 `rishik-controller`: Ubuntu 26.04, installed kernel `7.0.0-44-generic`,
@@ -1584,10 +1584,23 @@ scope, and does not authorize volume settings or data changes.
 The v2 worktree/scope `edfb9a07e0894cb7b910071a31041579` is frozen unchanged.
 After the user's separate `delete_kindle_data_and_backups` authorization,
 the parent completed the exact Kindle retirement and supplied its genuine
-immutable native proof. This v3 lives in a **different worktree and scope**:
-it accepts only historical37/current36 for that exact retired UID, keeps the
-remaining Paperless/Sure two engine exceptions, and preserves every other
-guard. It neither performs deletion nor grants another retirement.
+immutable native proof. That historical v3 occupied a **different worktree and
+scope**: it accepted only historical37/current36 for that exact retired UID,
+kept the remaining Paperless/Sure two engine exceptions, and preserved every
+other guard. It neither performed deletion nor granted another retirement.
+
+That v3 scope `86a6eb4b864a43f38c23e22de0857245` also remains historical,
+uninstalled and unregistered. After the five separately authorized native
+retention cleanups, genuine R3 preflight failed at storage-contract validation:
+Paperless media and Sure had returned to their **entire original True specs**,
+but the observer invented historical flags by negating current flags. Paperless
+data/export instead had exactly witnessed False-to-True changes outside v3's
+allowlist. The user separately approved `authorize_exact_post_cleanup_contract`
+with the answer **“Approve the exact contract update, then rerun controller
+preflight”**. Only the distinct v4 future contract implements that decision.
+It does not edit an engine, replay v3, rewrite any historical source/receipt,
+authorize another cleanup, or claim that R3 passed. The parent remains the sole
+live operator and must separately rerun the complete genuine native preflight.
 
 **This is source implementation, not deployment or maintenance acceptance.**
 Windows tests simulate the contract/API/state transitions; they do not prove
@@ -1596,7 +1609,8 @@ kernel44 runtime confinement, or postboot storage/application health. The
 parent operator must separately establish complete current native source
 acceptance before installing or invoking these sources. No new native
 snapshot, package operation, drain, service/profile/permission change, reboot,
-commit, push, or PR is performed by source validation.
+push, or PR is performed by source validation. A local source-only commit is
+not native acceptance or deployment.
 
 ### Installed source and immutable contract
 
@@ -1611,7 +1625,7 @@ it does not run it. Native `install` is exclusive and inert: it installs
 under private root0700:
 
 ```text
-/var/lib/node-maintenance-controller/86a6eb4b864a43f38c23e22de0857245
+/var/lib/node-maintenance-controller/6a1cd12cb2024c068f2a24f062d79268
 ```
 
 All source/contract files are root0444. The installer records exact source
@@ -1625,7 +1639,7 @@ installation acceptance.
 The immutable `contract.json` has exactly these required keys (only
 `token_metadata` may additionally appear):
 
-- `schema: "controller-maintenance-v3"`, `scope_id`, `node`, `old_boot_id`,
+- `schema: "controller-maintenance-v4"`, `scope_id`, `node`, `old_boot_id`,
   `expected_kernel`, and `cluster_uid`.
 - `node_bindings`: all three names mapped to `{uid, boot_id, source_version}`;
   optional `kernel` must match the original binding.
@@ -1648,10 +1662,11 @@ The immutable `contract.json` has exactly these required keys (only
 - `plan_sha256`: SHA256 of compact, sorted-key canonical JSON of `plan`.
   The lifecycle `--contract-sha256` similarly hashes canonical JSON of the
   complete contract, **not** its newline-terminated file bytes.
-- `authorization: {decision: "authorize_exact_three_engine_contract",
+- `authorization: {decision: "authorize_exact_post_cleanup_contract",
   retirement_decision: "delete_kindle_data_and_backups", scope_id: <new-scope>}`.
-  These retain the two actual user decisions, not an invented new answer.
-  V1/v2 schema, missing/extra authority and historical scopes are refused.
+  This binds the new exact-contract decision and the unchanged completed
+  retirement decision. V1/v2/v3 schema, missing/extra authority and historical
+  scopes are refused.
 - `native_acceptance: {source_hashes_sha256, accepted: true,
   platform: "linux-root", zero_skips: true, receipt_sha256}`.
   `source_hashes_sha256` hashes canonical JSON of `source_hashes`. The
@@ -1698,13 +1713,14 @@ historical journals and storage settings are unchanged. Dedicated health
 does not pass pending downtime reviews or probe-skip arguments. Validate the
 resulting complete contract against the original raw policy.
 
-### Exact retirement, two-engine continuity and constructor-free preflight
+### Exact post-retention continuity and constructor-free preflight
 
 The old snapshot includes engine `disableFrontend` in its immutable spec hash.
 Two genuine native proofs established that the only discrepancies among the
 37 volumes were that boolean on exactly these engines; inverting only that
 field reproduced each entire historical engine-spec digest. This table is
-historical evidence: its **first row is now retired**, not a v3 engine exception.
+historical evidence: its **first row is now retired**, and neither other row is
+an ongoing v4 drift exception.
 
 | Volume (engine name is the volume plus `-e-0`) | Volume UID | Engine UID |
 | --- | --- | --- |
@@ -1720,7 +1736,7 @@ that interpretation nor a test result alone grants a storage exception.
 
 The required `storage_continuity` keys are:
 
-- `schema: "controller-storage-continuity-v3"`.
+- `schema: "controller-storage-continuity-v4"`.
 - `historical_plan_sha256`: original complete approval
   `03d927b8e8c5d247ac177252024cb1bdf33daccb33d8c0ae12f0f9edc3463213`;
   `historical_storage_sha256`: canonical digest of that unchanged plan's
@@ -1732,12 +1748,28 @@ The required `storage_continuity` keys are:
   **unchanged historical snapshot schema**, including every UID, engine,
   replica directory/spec, attachment and volume binding. Its names must equal
   the immutable original37 minus **only** the exact retired Kindle volume.
-- `engine_pairs`: exactly two rows, Paperless media and Sure encrypted recovery,
+- `engine_pairs`: exactly two rows, Paperless **data and export**,
   with `volume_name`, `volume_uid`,
   `engine_name`, `engine_uid`, `historical_spec_sha256`,
   `current_spec_sha256`, `historical_disable_frontend` and
-  `current_disable_frontend`. Both flags must be actual booleans and opposite;
-  complete digest witnesses must establish that *only* this field differs.
+  `current_disable_frontend`. Historical is exactly **False**, current exactly
+  **True**; names, UIDs and both complete hashes must equal
+  `POST_RETENTION_ENGINE_PAIRS`. No flag is inferred from a current observation,
+  and a future reversion to False is not accepted. The unchanged historical
+  snapshot projection excludes only its original attachment lifecycle fields;
+  no new normalization or ignored field is introduced.
+- `post_retention_witness`: exactly `POST_RETENTION_BINDING`:
+  `schema: "controller-post-cleanup-exact-engine-witness-v1"`,
+  `path: "/var/lib/node-maintenance-retention-dec01-public/controller-preflight-r3-exact-engine-witness.json"`,
+  `sha256: "e03c8f4835a3409553bce6429e873c0e038ebbdc82399fbe0be5a53d9e12f434"`,
+  `source_sha256: "c7486319fe75e23149dce4957df9db016cd43cf30f69a7fa701bb00e9efcb2c1"`,
+  `native_uid: 0`, `native_epoch: 1796109574.5654085`.
+  Every storage gate descriptor-authenticates the existing root0444 receipt
+  under protected non-writable root-owned ancestors, verifies its **raw byte**
+  digest and exact four-engine/native transition semantics. No copy, overwrite,
+  chmod, alternate path, missing-proof fallback or timestamp refresh occurs.
+  Its original `full_preflight_accepted: false` stays false. Its epoch is a
+  historical transition witness, never current physical/full-health evidence.
 - `retirement`: exactly the `RETIREMENT_BINDING` object. Its
   `schema` is `controller-exact-kindle-retirement-v1`; its `directory` is
   `/var/lib/node-maintenance-kindle-retirement/retirement-v3-r1`, and its
@@ -1754,6 +1786,25 @@ The required `storage_continuity` keys are:
   Intent canonicalization is the **original retirement actor's** sorted JSON
   with default separators, without a newline; it is not the controller's
   compact canonical JSON. Raw bytes are independently pinned.
+
+The two v4 exception rows are fixed as follows (engine names are volume + `-e-0`):
+
+| Volume | Volume UID | Engine UID |
+| --- | --- | --- |
+| `pvc-9658c4cb-d6cd-4ac4-b3da-403c1e4ec5e1` (Paperless data) | `755b17be-840a-48d1-ba70-cbe7140a8f8e` | `6ff64383-503d-4e73-b562-b912ada90edd` |
+| `pvc-678953ad-a9e8-4b63-8e67-ef5010f2249d` (Paperless export) | `602ba973-9b08-4f30-af05-1f3e263a6bd4` | `6d27580b-a98b-43d7-9ba0-6c02d7f14f6e` |
+
+| Engine | Historical False spec SHA256 | Actual True spec SHA256 |
+| --- | --- | --- |
+| Paperless data | `2d478dd88c9103cdd14e336b6f6eda9f10cc4544f7cd20d97e5a1099bb925401` | `48d9d3278ec447fc6c3bdb9daf5a93ec380d00899159c3bcee3204cafb501ffd` |
+| Paperless export | `4760e7fa5d4e736a140b5288533873e319928b61a9ba478e89b56359273640c5` | `bd27dacd730e234ca8a2dce9546be88b5e08feb5b4a2674febf1a50da6d8b632` |
+
+Paperless media and Sure receive **normal original historical equality**, not
+exception pairs. Their original True hashes are respectively
+`d03f4fca5adf9e384379a40a0e95c022b610d2708b70e020a4c23504307fefdd` and
+`6e247e42dbeb28334b40973442a87f23db41f0515472fbbbadc9b299160f491e`.
+Any unrelated third engine delta, other spec field, wrong UID/boolean/hash,
+extra/missing volume or invented historical reconstruction fails closed.
 
 At every storage gate protected root-owned reads authenticate the existing
 `actor.py` (0444), `intent.json`, `final-proof.json` and `journal.jsonl`
@@ -1782,15 +1833,18 @@ absence. This lifecycle adds no worker SSH, root filesystem probe, deletion
 or data-repair authority. Any new claim of current physical absence needs a
 new genuine worker observation by the live operator.
 
-At every gate each approved engine may have only its explicitly bound
-historical/current hash-and-boolean pair. It must remain detached, stopped,
+At every gate the two changed engines must have only their exact post-retention
+True hashes; reconstructing False is only a digest witness against the original
+approval, never an accepted alternative current state. All four original
+Paperless data/media/export and Sure engines must remain detached, stopped,
 without a node/active endpoint or attachment ticket, with exactly two healthy
-stopped copies on the original distinct workers and no active all-namespace
-PVC consumer (including Pending/terminating Pods). Completed forensic Pods
+stopped copies on the original distinct workers, volume `disableFrontend=false`,
+and no active all-namespace PVC consumer (including Pending/terminating Pods)
+or CSI attachment. Completed forensic Pods
 are not deleted. Every other historical binding remains exact; extra, missing,
 orphaned, replaced or duplicate storage objects fail. No other retirement,
 missing-volume/count waiver or synthetic reconstruction of an old plan is
-accepted. V2's original37 and three-engine contract is not reissued as v3.
+accepted. Neither v2's original37 nor v3's old media/Sure exceptions are reissued.
 
 The successor runs the source-reviewed remainder of original `cold_storage`
 without its faulty all-or-nothing equality: physical disks/reservation,
@@ -1807,6 +1861,8 @@ New public module APIs (not new lifecycle CLI operations):
 
 ```python
 validate_storage_contract(value)        # pure field validation; no native I/O
+validate_transition_witness(value)      # exact historical native witness semantics; no native I/O
+transition_evidence(binding)            # protected0444 read of the exact immutable witness
 validate_predecessor_contract(value)    # pure field validation; no native I/O
 historical_readonly()                   # authenticated old, readonly coordinator, original state
 observe_storage_continuity()            # genuine new storage_continuity field; not authorization
@@ -1851,7 +1907,7 @@ mandatory. There is no 0444-or-0600 fallback, chmod, historical rewrite or
 permission normalization. Generic reads/module loads still default to0444
 for new source, retirement and other artifacts.
 
-The returned preflight receipt has schema `controller-readonly-preflight-v3`,
+The returned preflight receipt has schema `controller-readonly-preflight-v4`,
 the scope/contract digest, `read_only: true`, full `health`, and
 `lifecycle_constructed`, `runtime_loaded`, `attempt_accepted` all false.
 It is observation, not installation/maintenance or backup acceptance.
@@ -2076,7 +2132,7 @@ observer/host status implementations and all consumers remain unchanged.
 The independent Plex repair is not global indexed-media acceptance: the
 separate mode000/ambiguous indexed parts remain outside this controller scope.
 
-Current v3 local Windows validation of the dedicated lifecycle is **123 cases,
+Historical v3 local Windows validation of the dedicated lifecycle was **123 cases,
 103 passed, 20 genuine native skips**. Together with bootstrap (39) and
 encrypted recovery (11), the focused cohort is **173 cases, 134 passed,
 39 native skips**. Focused regressions cover the original rejection versus
@@ -2128,6 +2184,43 @@ source surface with project-local scratch before producing a native acceptance
 receipt. Copy-protocol source tests are not live GPG/snapshot or restore
 acceptance. The parent controller-only integration/native-acceptance task
 therefore remains held even when this local source implementation passes.
+
+V4 local Windows validation runs the existing entry points separately:
+controller **131 cases, 110 passed, 21 native skips**; bootstrap **39 cases,
+29 passed, 10 native skips**; encrypted recovery **11 cases, 2 passed,
+9 native skips**; unchanged ordinary aggregate **301 cases, 285 passed,
+16 native skips**. The nonduplicated total is **482 cases, 426 passed,
+56 skips**, not native acceptance. The ordinary main class is already included
+in the aggregate and is not counted again.
+The separately rerun main class passed **41 cases, zero skips**.
+New regressions run the real `observe_storage_continuity` → `storage_continuity`
+path against inert checked API/immutable-proof fixtures, checking new exact pairs,
+original media/Sure equality, third deltas/spec/UID failures, malformed/wrong/missing
+witnesses and all-four frontend/CSI gates. Synthetic full-spec fixture hashes are
+explicit test-only pins; no native historical inventory is invented or modified.
+One added Linux-root case reads only a unique project-local0444 witness fixture,
+checks its unchanged inode/bytes, wrong modes, symlink and changed-byte refusal,
+and forbids commands/writers or treating the epoch as fresh.
+
+Safe source validation (parent only, in the separately accepted isolated source
+checkout with project-local scratch; no installed/historical paths are fixtures):
+
+```text
+python .github/scripts/test-node-maintenance.py
+python .github/scripts/test-node-maintenance.py MaintenanceTests
+python .github/scripts/test-controller-maintenance.py
+python .github/scripts/test-controller-maintenance-bootstrap.py
+python .github/scripts/test-controller-encrypted-recovery.py
+```
+
+Do not fake platform/root or reinterpret Windows skips as passes. The existing
+dedicated native systemd observation described below still requires the parent's
+genuine Linux-root/systemd surface; the new filesystem case performs no real
+API/systemd/credential writes. These test commands invoke neither maintenance
+nor installation. Separately, the parent must review canonical Git-blob LF source
+hashes and invoke the **actual complete** `readonly_preflight(contract, files)`
+with genuine current inputs and the new v4 decision. A witness or passing source
+suite cannot replace that gate or grant source installation/host work.
 
 The new `NativeSystemdObservationTests` case makes only bounded native
 `systemctl show ssh.service` reads: it proves the existing loaded SSH unit

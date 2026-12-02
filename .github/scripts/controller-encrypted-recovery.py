@@ -13,7 +13,7 @@ import time
 import types
 
 
-SCOPE = "86a6eb4b864a43f38c23e22de0857245"
+SCOPE = "6a1cd12cb2024c068f2a24f062d79268"
 ROOT = Path("/var/lib/node-maintenance-controller") / SCOPE
 PUBLIC = Path("/var/lib/node-maintenance-controller-public") / SCOPE
 RECOVERY = Path("/mnt/homelab-recovery")
