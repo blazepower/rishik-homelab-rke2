@@ -5,16 +5,16 @@
   "rke2_goal_minor": "1.37",
   "rke2_releases": {
     "1.35": {
-      "version": "v1.35.10+rke2r1",
-      "sha256": "4685cdac99b2288668b7f00b69e6848412949fbdc71ba065de7688b6b1647a70"
+      "version": "v1.35.11+rke2r1",
+      "sha256": "3320f9e52a1a59489b93bc555c89905b1d94e8b44f4679efc8904ffcbb3b557b"
     },
     "1.36": {
-      "version": "v1.36.6+rke2r1",
-      "sha256": "e111ac6333ddb2b819d133a413914d4456dd2195a3d694865cb7acda5bf81ae4"
+      "version": "v1.36.7+rke2r1",
+      "sha256": "0248a218604ad73efc65fe76563abc80e4dde4283164a3e20d2af5a78b363bbf"
     },
     "1.37": {
-      "version": "v1.37.2+rke2r1",
-      "sha256": "0568f48d772c7feff7056062225d5ba82fb3f73ea7acaea63862fe601dae6d92"
+      "version": "v1.37.3+rke2r1",
+      "sha256": "500f3c7721f56b9a7765de6936995138e230022b94dee3b52fd2bec5eaa4eb51"
     }
   },
   "etcdutl": {
