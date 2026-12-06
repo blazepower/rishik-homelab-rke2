@@ -66,10 +66,12 @@ The first native run of the refreshed source,
 failed both engines on the runner's assumption that a skipped mutation always
 contains a Skip rule. Both versioned engines return no rules and no patch when
 the operation is excluded by `matchConstraints`. The runner accepts that
-response only when every declared resource rule excludes the actual operation
-and the returned input is unchanged; permitted-operation empty responses and
-evaluation errors still fail. The complete expected UPDATE object comparison
-is retained. Failed-run artifacts are evidence of failure, not acceptance.
+response only when every declared resource rule explicitly excludes the actual
+operation, the patch is nil and the returned input is unchanged. Omitted/empty
+operations, wildcard/permitted-operation empty responses and evaluation errors
+still fail. Executable response-guard regressions run against both actual SDK
+versions in the same matrix. The complete expected UPDATE object comparison is
+retained. Failed-run artifacts are evidence of failure, not acceptance.
 
 The held mutation port is updated to match current CREATE-only security and
 topology rules. Explicit `allowPrivilegeEscalation: false` preserves custom

@@ -690,6 +690,7 @@ def run(args):
         str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
         for path in (Path(__file__), Path(__file__).with_name("kyverno-cel-candidate.py"),
                      Path(__file__).with_name("kyverno-cel-native.go"),
+                     Path(__file__).with_name("kyverno-cel-native_test.go"),
                      Path(__file__).with_name("test-kyverno-image-policy.py"),
                      Path(__file__).with_name("test-kyverno-upgrade-safety.py"),
                      ROOT / ".github/workflows/kyverno-cel-acceptance.yaml")
@@ -731,6 +732,10 @@ def run(args):
         target = sdk / "cmd/homelab-cel-native"
         target.mkdir()
         shutil.copy2(Path(__file__).with_name("kyverno-cel-native.go"), target / "main.go")
+        shutil.copy2(Path(__file__).with_name("kyverno-cel-native_test.go"), target / "main_test.go")
+        command(["go", "test", "-mod=readonly", "-count=1", "-v",
+                 "./cmd/homelab-cel-native"], sdk, evidence, "native-guard-tests.log", env)
+        receipt["native_mutation_response_guards"] = "passed"
         binary = evidence / "native-engine"
         command(["go", "build", "-mod=readonly", "-trimpath", "-o", str(binary),
                  "./cmd/homelab-cel-native"], sdk, evidence, "native-build.log", env)

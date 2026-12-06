@@ -126,6 +126,53 @@ func (jsonPatchConverter) GetTypeConverter(schema.GroupVersionKind) managedfield
 	return managedfields.NewDeducedTypeConverter()
 }
 
+func mutationObject(test testCase, response mpolengine.EngineResponse) (*unstructured.Unstructured, error) {
+	if len(response.Policies) != 1 {
+		return nil, fmt.Errorf("%s: expected one mutation response, received %d", test.ID, len(response.Policies))
+	}
+	if len(response.Policies[0].Rules) == 0 {
+		constraints := response.Policies[0].Policy.GetMatchConstraints()
+		if len(constraints.ResourceRules) == 0 {
+			return nil, fmt.Errorf("%s: empty response without operation constraints", test.ID)
+		}
+		for _, resourceRule := range constraints.ResourceRules {
+			if len(resourceRule.Operations) == 0 {
+				return nil, fmt.Errorf("%s: empty response without explicit operations", test.ID)
+			}
+			for _, operation := range resourceRule.Operations {
+				if string(operation) == test.Operation || string(operation) == "*" {
+					return nil, fmt.Errorf("%s: empty response for a permitted operation", test.ID)
+				}
+			}
+		}
+		if response.PatchedResource != nil {
+			return nil, fmt.Errorf("%s: operation-excluded response unexpectedly returned a patch", test.ID)
+		}
+	}
+	skipped := true
+	for _, rule := range response.Policies[0].Rules {
+		if rule.Status() != engineapi.RuleStatusPass && rule.Status() != engineapi.RuleStatusSkip {
+			return nil, fmt.Errorf("%s: native mutation error: %v", test.ID, rule)
+		}
+		skipped = skipped && rule.Status() == engineapi.RuleStatusSkip
+	}
+	if response.PatchedResource == nil {
+		if !skipped || response.Resource == nil {
+			return nil, fmt.Errorf("%s: matched mutation omitted the resulting object", test.ID)
+		}
+		if !reflect.DeepEqual(response.Resource.Object, test.Object.Object) {
+			return nil, fmt.Errorf("%s: skipped mutation changed the input resource", test.ID)
+		}
+		// Both engines return no rules or patch when operation matching excludes the request.
+		response.PatchedResource = response.Resource
+	}
+	if !reflect.DeepEqual(response.PatchedResource.Object, test.ExpectedPatched.Object) {
+		actual, _ := json.Marshal(response.PatchedResource)
+		return nil, fmt.Errorf("%s: exact patched object differs: %s", test.ID, actual)
+	}
+	return response.PatchedResource, nil
+}
+
 func runMutations(tests suite) error {
 	if len(tests.MutationPolicies) == 0 || len(tests.MutationCases) == 0 {
 		return fmt.Errorf("empty mutation policy or request suite")
@@ -171,44 +218,11 @@ func runMutations(tests suite) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", test.ID, err)
 		}
-		if len(response.Policies) != 1 {
-			return fmt.Errorf("%s: expected one mutation response, received %d", test.ID, len(response.Policies))
+		patched, err := mutationObject(test, response)
+		if err != nil {
+			return err
 		}
-		if len(response.Policies[0].Rules) == 0 {
-			constraints := response.Policies[0].Policy.GetMatchConstraints()
-			if len(constraints.ResourceRules) == 0 {
-				return fmt.Errorf("%s: empty response without operation constraints", test.ID)
-			}
-			for _, resourceRule := range constraints.ResourceRules {
-				for _, operation := range resourceRule.Operations {
-					if string(operation) == test.Operation || string(operation) == "*" {
-						return fmt.Errorf("%s: empty response for a permitted operation", test.ID)
-					}
-				}
-			}
-		}
-		skipped := true
-		for _, rule := range response.Policies[0].Rules {
-			if rule.Status() != engineapi.RuleStatusPass && rule.Status() != engineapi.RuleStatusSkip {
-				return fmt.Errorf("%s: native mutation error: %v", test.ID, rule)
-			}
-			skipped = skipped && rule.Status() == engineapi.RuleStatusSkip
-		}
-		if response.PatchedResource == nil {
-			if !skipped || response.Resource == nil {
-				return fmt.Errorf("%s: matched mutation omitted the resulting object", test.ID)
-			}
-			if !reflect.DeepEqual(response.Resource.Object, test.Object.Object) {
-				return fmt.Errorf("%s: skipped mutation changed the input resource", test.ID)
-			}
-			// Both engines return no rules or patch when operation matching excludes the request.
-			response.PatchedResource = response.Resource
-		}
-		if !reflect.DeepEqual(response.PatchedResource.Object, test.ExpectedPatched.Object) {
-			actual, _ := json.Marshal(response.PatchedResource)
-			return fmt.Errorf("%s: exact patched object differs: %s", test.ID, actual)
-		}
-		data, err := json.Marshal(response.PatchedResource)
+		data, err := json.Marshal(patched)
 		if err != nil {
 			return err
 		}
