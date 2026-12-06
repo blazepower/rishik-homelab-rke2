@@ -19,9 +19,9 @@ func TestMutationResponseGuards(t *testing.T) {
 	}}
 	changed := object.DeepCopy()
 	changed.SetAnnotations(map[string]string{"unexpected": "change"})
-	pass := engineapi.RulePass("mutation", engineapi.Mutation, "pass", nil)
-	skip := engineapi.RuleSkip("mutation", engineapi.Mutation, "skip", nil)
-	evaluationError := engineapi.RuleError("evaluation", engineapi.Mutation, "error", fmt.Errorf("evaluation failed"), nil)
+	pass := *engineapi.RulePass("mutation", engineapi.Mutation, "pass", nil)
+	skip := *engineapi.RuleSkip("mutation", engineapi.Mutation, "skip", nil)
+	evaluationError := *engineapi.RuleError("evaluation", engineapi.Mutation, "error", fmt.Errorf("evaluation failed"), nil)
 	tests := []struct {
 		name      string
 		rulesJSON string
