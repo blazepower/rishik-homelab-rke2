@@ -22,9 +22,10 @@ Exact post-patch module-file hashes reject drift; application source, version,
 VPN settings and original linker values remain unchanged. The manifest declares
 these changes separately: this Gluetun build is no longer compiler-only.
 
-The inherited Alpine 3.22 runtime upgrades **only** the six packages locked in
+The inherited Alpine 3.22 runtime upgrades **only** the seven packages locked in
 `security.runtime_packages`: `pcre2=10.46-r1`, `libcrypto3=3.5.10-r0`,
-`libssl3=3.5.10-r0`, `musl=1.2.5-r13`, `musl-utils=1.2.5-r13` and `zlib=1.4-r0`.
+`libssl3=3.5.10-r0`, `musl=1.2.5-r13`, `musl-utils=1.2.5-r13`,
+`openvpn=2.6.23-r1` and `zlib=1.4-r0`.
 These versions are available in the original stable branch's signed amd64
 package index; no edge repository, floating upgrade or distribution migration
 is used. The ABI-coupled OpenSSL libraries are pinned together. Native acceptance
@@ -50,6 +51,17 @@ versions do not prove a reachable exploit. This recipe change is not a new
 accepted artifact: native APK signature/inventory checks, immutable publication,
 fresh image scanning and separate guarded rollout remain required. The deployed
 HelmRelease pin and already accepted Go compiler/module overlay are unchanged.
+
+The same refresh found the packaged OpenVPN binary at 2.6.20-r0.
+The stable amd64 index provides 2.6.23-r1 with dependencies already installed
+in the pinned runtime. The [upstream 2.6.23 release](https://github.com/OpenVPN/openvpn/releases/tag/v2.6.23)
+fixes the Linux TLS reliability/lifecycle issues CVE-2026-84732 and
+CVE-2026-84471; Alpine also records the r1 security backports.
+Native acceptance runs the actual `/usr/sbin/openvpn --version` with no network
+or capabilities and rejects an older executable even if APK metadata claims
+the new version. This does not exercise a real VPN or patch/certify the
+vendor's separately copied `/usr/sbin/openvpn2.5`; that legacy binary's
+applicability remains a separate evidence gap. No VPN configuration is changed.
 
 The actual patched source passes upstream short tests and govulncheck v1.9.0
 source **and actual built-binary** scans. JSON mode can return exit zero with

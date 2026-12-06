@@ -88,6 +88,28 @@ class ArtifactGateTest(unittest.TestCase):
         self.assertFalse((self.directory / "application.elf").exists())
 
 
+class OpenVpnExecutableTest(unittest.TestCase):
+    def execute(self, output):
+        with patch.object(module, "docker", return_value=subprocess.CompletedProcess(
+            [], 0, stdout=output,
+        )):
+            return module.native_openvpn("fixture", "2.6.23")
+
+    def test_accepts_the_actual_patched_executable(self):
+        self.assertEqual(self.execute(
+            "OpenVPN 2.6.23 x86_64-alpine-linux-musl [SSL (OpenSSL)]\n",
+        )["version"], "OpenVPN 2.6.23 x86_64-alpine-linux-musl [SSL (OpenSSL)]")
+
+    def test_rejects_an_old_executable_or_a_version_prefix_match(self):
+        for version in ("2.6.20", "2.5.13", "2.6.230"):
+            with self.subTest(version=version), self.assertRaises(AssertionError):
+                self.execute("OpenVPN " + version + " x86_64-alpine-linux-musl\n")
+
+    def test_rejects_missing_native_version_output(self):
+        with self.assertRaises(AssertionError):
+            self.execute("")
+
+
 class RuntimeIdentityTest(unittest.TestCase):
     def fixture(self):
         return {"Id": "local-descriptor-id", "Architecture": "amd64", "Os": "linux",

@@ -140,6 +140,14 @@ def apk_inventory(image, scratch, name):
         docker("rm", container)
 
 
+def native_openvpn(image, expected_version):
+    version = docker("run", "--rm", "--network", "none", "--cap-drop", "ALL",
+                     "--entrypoint", "/usr/sbin/openvpn", image, "--version").stdout.strip()
+    assert re.match(r"OpenVPN " + re.escape(expected_version) + r"\s", version), version
+    return {"version": version.splitlines()[0],
+            "scope": "Actual packaged executable, network-none and no capabilities; not VPN connectivity acceptance."}
+
+
 def native_gluetun(image, app):
     health = docker("run", "--rm", "--network", "none", image, "healthcheck", check=False)
     assert health.returncode != 0 and "http://127.0.0.1:9999" in health.stdout and "connection refused" in health.stdout, health.stdout
@@ -286,6 +294,8 @@ def main():
             report["runtime_package_overlay"] = {
                 name: {"before": before[name], "after": after[name]} for name in packages
             }
+            if "openvpn" in packages:
+                report["openvpn_native"] = native_openvpn(tag, packages["openvpn"].split("-r", 1)[0])
         if args.app == "stash":
             report["vendor_native"] = native_stash(app["vendor"], app, expected_version, scratch, baseline=True)
             report["native"] = native_stash(tag, app, expected_version, scratch)
