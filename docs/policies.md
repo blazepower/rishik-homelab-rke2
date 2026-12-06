@@ -61,6 +61,16 @@ desired HelmRelease remains chart 3.9.2; generated CEL documents are not
 referenced by a production Kustomization. Keeping the old engine temporarily
 is a migration hold, not a claim of current community patch support.
 
+The first native run of the refreshed source,
+[47702687017](https://github.com/blazepower/rishik-homelab-rke2/actions/runs/47702687017),
+failed both engines on the runner's assumption that a skipped mutation always
+contains a Skip rule. Both versioned engines return no rules and no patch when
+the operation is excluded by `matchConstraints`. The runner accepts that
+response only when every declared resource rule excludes the actual operation
+and the returned input is unchanged; permitted-operation empty responses and
+evaluation errors still fail. The complete expected UPDATE object comparison
+is retained. Failed-run artifacts are evidence of failure, not acceptance.
+
 The held mutation port is updated to match current CREATE-only security and
 topology rules. Explicit `allowPrivilegeEscalation: false` preserves custom
 capabilities instead of being treated as missing. Every UPDATE expectation

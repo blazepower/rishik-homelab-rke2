@@ -174,7 +174,20 @@ func runMutations(tests suite) error {
 		if len(response.Policies) != 1 {
 			return fmt.Errorf("%s: expected one mutation response, received %d", test.ID, len(response.Policies))
 		}
-		skipped := len(response.Policies[0].Rules) > 0
+		if len(response.Policies[0].Rules) == 0 {
+			constraints := response.Policies[0].Policy.GetMatchConstraints()
+			if len(constraints.ResourceRules) == 0 {
+				return fmt.Errorf("%s: empty response without operation constraints", test.ID)
+			}
+			for _, resourceRule := range constraints.ResourceRules {
+				for _, operation := range resourceRule.Operations {
+					if string(operation) == test.Operation || string(operation) == "*" {
+						return fmt.Errorf("%s: empty response for a permitted operation", test.ID)
+					}
+				}
+			}
+		}
+		skipped := true
 		for _, rule := range response.Policies[0].Rules {
 			if rule.Status() != engineapi.RuleStatusPass && rule.Status() != engineapi.RuleStatusSkip {
 				return fmt.Errorf("%s: native mutation error: %v", test.ID, rule)
@@ -185,7 +198,10 @@ func runMutations(tests suite) error {
 			if !skipped || response.Resource == nil {
 				return fmt.Errorf("%s: matched mutation omitted the resulting object", test.ID)
 			}
-			// The actual engine returns no patch for an explicitly skipped policy.
+			if !reflect.DeepEqual(response.Resource.Object, test.Object.Object) {
+				return fmt.Errorf("%s: skipped mutation changed the input resource", test.ID)
+			}
+			// Both engines return no rules or patch when operation matching excludes the request.
 			response.PatchedResource = response.Resource
 		}
 		if !reflect.DeepEqual(response.PatchedResource.Object, test.ExpectedPatched.Object) {
