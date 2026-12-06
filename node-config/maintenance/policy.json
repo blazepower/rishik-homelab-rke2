@@ -9,12 +9,12 @@
       "sha256": "4685cdac99b2288668b7f00b69e6848412949fbdc71ba065de7688b6b1647a70"
     },
     "1.36": {
-      "version": "v1.36.6+rke2r1",
-      "sha256": "e111ac6333ddb2b819d133a413914d4456dd2195a3d694865cb7acda5bf81ae4"
+      "version": "v1.36.7+rke2r1",
+      "sha256": "0248a218604ad73efc65fe76563abc80e4dde4283164a3e20d2af5a78b363bbf"
     },
     "1.37": {
-      "version": "v1.37.2+rke2r1",
-      "sha256": "0568f48d772c7feff7056062225d5ba82fb3f73ea7acaea63862fe601dae6d92"
+      "version": "v1.37.3+rke2r1",
+      "sha256": "500f3c7721f56b9a7765de6936995138e230022b94dee3b52fd2bec5eaa4eb51"
     }
   },
   "etcdutl": {
@@ -57,7 +57,15 @@
     "https://docs.rke2.io/upgrades/manual",
     "https://www.suse.com/suse-rke2/support-matrix/all-supported-versions/rke2-v1-36/",
     "https://www.suse.com/suse-rke2/support-matrix/all-supported-versions/rke2-v1-37/",
-    "https://longhorn.io/docs/",
-    "https://kyverno.io/docs/installation/"
+    "https://docs.rke2.io/release-notes/v1.36.X#release-v1367rke2r1",
+    "https://docs.rke2.io/release-notes/v1.37.X#release-v1373rke2r1",
+    "https://longhorn.io/docs/1.12.1/deploy/install/#kubernetes-version",
+    "https://kyverno.io/docs/installation/releases/",
+    "https://kyverno.io/docs/guides/migration-to-cel/",
+    "https://fluxcd.io/flux/installation/#prerequisites",
+    "https://github.com/traefik/traefik-helm-chart/blob/v42.4.1/traefik/Chart.yaml",
+    "https://github.com/metallb/metallb/blob/v0.16.2/charts/metallb/Chart.yaml",
+    "https://github.com/kubernetes-csi/csi-driver-nfs/blob/v4.13.6/README.md",
+    "https://github.com/intel/intel-device-plugins-for-kubernetes/blob/v0.37.1/README.md"
   ]
 }

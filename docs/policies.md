@@ -34,6 +34,100 @@ mutation, generation and exception resources before that upgrade, preserving
 the four enforced controls. Deprecated policy resources or stale reports are
 not proof that the new engine still enforces them.
 
+### Held CEL migration source and activation gates
+
+The preparation scripts and native runner reuse held commit
+`23e577e0c198589b634a9e6f9e480d94be1b60ef`, not a new policy framework.
+Its [native workflow](https://github.com/blazepower/rishik-homelab-rke2/actions/runs/43968347103)
+passed both 1.19.2 and 1.20.0 engine jobs on that old source. That evidence
+does **not** accept subsequent source changes or installed admission.
+
+`.github/scripts/kyverno-cel-candidate.py` renders local-only replacements for
+all 18 validation rules: **8 Deny and 10 Audit**, preserving the four Enforce
+policies, messages, resource scope and namespace exclusions. It also renders
+four mutation rules and the two workload-specific exceptions, plus eight
+rule-specific existing-violation UPDATE exceptions. Those UPDATE exceptions
+require both old and new objects to violate the same enforced rule; they do
+not waive clean-to-invalid transitions or CREATE. Tailscale and MetalLB
+exceptions retain their exact names, namespace, kind, labels, service account
+and privilege scope, and are admission-only. No broad infrastructure waiver
+or Audit-to-Deny promotion is introduced.
+
+Source specification hashes fail closed on drift, duplicate or unmapped
+legacy policy resources. `test-kyverno-image-policy.py` additionally refuses
+Kyverno >=1.20 while any legacy policy or exception remains in the two owned
+source directories, **even if the chart and test CLI versions match**. The
+desired HelmRelease remains chart 3.9.2; generated CEL documents are not
+referenced by a production Kustomization. Keeping the old engine temporarily
+is a migration hold, not a claim of current community patch support.
+
+The held mutation port is updated to match current CREATE-only security and
+topology rules. Explicit `allowPrivilegeEscalation: false` preserves custom
+capabilities instead of being treated as missing. Every UPDATE expectation
+for these rules is the complete unchanged input object. Ingress annotation
+mutation retains CREATE/UPDATE and preserves existing annotations. The
+candidate preserves regular/init container order; native acceptance compares
+the original strategic-merge ordering separately. The expressions-only
+Deployment selector fallback remains an intentional candidate repair of an
+original-engine error, not claimed exact legacy equivalence.
+
+The original `require-run-as-nonroot` Audit rule now uses the JMESPath JSON
+literal `` `false` ``, not an unquoted identifier, in all three container
+loops. Genuine boolean false/missing settings without a true pod-level
+fallback must report violations. Native legacy fixtures no longer accept
+the historical false-success reporting defect. The action remains Audit;
+no admission enforcement is promoted by this correction.
+
+Source-only checks and fixture preparation from the repository root:
+
+```powershell
+python -B .github\scripts\test-kyverno-upgrade-safety.py
+python -B .github\scripts\test-kyverno-cel-native.py --sdk-version 1.19.2 --fixtures-only --evidence "$env:TEMP\homelab-cel-fixtures"
+python -B .github\scripts\kyverno-cel-candidate.py --render "$env:TEMP\homelab-cel-held"
+```
+
+`--fixtures-only` never downloads/builds an engine or evaluates admission.
+Its receipt remains incomplete and binds the fixture suite, reviewed specs
+and actual script bytes. Portable checks, structural CRD validation and old
+same-head jobs are not activation clearance.
+
+After protected controller recovery/maintenance, the parent operator must:
+
+1. Run `Kyverno CEL Acceptance` on the exact new commit for **both** engines
+   (1.19.2 legacy CLI, actual 1.19.2/1.20.0 SDK engines, pinned Go 1.27.4).
+   Require every generated request, exact mutation result, validation action
+   and versioned CRD schema check. Retain the source/suite/module receipts;
+   any changed code or policy bytes invalidate earlier acceptance.
+2. On the unchanged migration-capable 1.19 engine, verify the actual
+   served v1 CRDs and server dry-run all candidate policies/exceptions.
+   CLI Values deep-merges old objects; the SDK runner uses distinct wire
+   slots, but neither proves installed webhook/CRD CEL behavior. Do not apply
+   the whole synthetic suite to production.
+3. Deliver reviewed replacements without removing legacy enforcement first.
+   Before retiring each legacy rule, require actual violating CREATE and
+   clean-to-invalid UPDATE denial for every Deny control; permitted
+   existing-invalid recovery UPDATE, exact exception positive/negative
+   checks, ephemeral-container subresource checks, and Audit failures that
+   remain admitted and produce fresh reports. Check the scalar seccomp
+   DELETE behavior and background exception scope separately.
+4. Repeat legacy Pod image/deadline UPDATE and Deployment scale,
+   metadata-only and intentional template UPDATE server dry runs. Compare
+   complete objects/specs with only the requested changes; verify CREATE
+   still supplies defaults and explicit false/custom capabilities survive.
+5. With replacement enforcement/reporting proven, retire legacy objects
+   through their owning Flux inventory without a protection gap. Then review
+   the 3.10.0 chart, CRD changes, exception configuration and exact 1.20 CLI
+   checksum together. Require zero desired and live legacy resources,
+   healthy admission/background/report controllers and fresh reports before
+   the engine upgrade. Node and admission disruptions are separate steps.
+
+Until legacy removal, a failed candidate check leaves original policies
+active. Before retirement retain the reviewed legacy source and installed
+inventory/status in private operator evidence. Once legacy execution is
+removed, reverting only YAML does not restore protection: rollback requires
+an explicitly supported engine/CRD recovery and verified policies. Do not
+assume Kyverno/CRD downgrade or stale reports provide rollback.
+
 ## Resource Configuration
 
 All Kyverno components have explicit resource requests and limits:

@@ -64,6 +64,27 @@ def require_matching_engine(chart_version, metadata, native_version):
             f"{native_version}. Update the hash-pinned test CLI and verify policy API compatibility "
             "before upgrading; Kyverno 1.20 removes legacy policy execution."
         )
+    require_policy_api_compatibility(expected)
+
+
+def require_policy_api_compatibility(engine_version, policies=ROOT / "infrastructure/policies"):
+    if not re.fullmatch(r"\d+\.\d+\.\d+", engine_version):
+        raise RuntimeError("Policy API acceptance requires an exact stable engine version")
+    if tuple(map(int, engine_version.split("."))) < (1, 20, 0):
+        return
+    legacy = []
+    for folder in ("kyverno-install", "kyverno-policies"):
+        for path in sorted((policies / folder).rglob("*.yaml")):
+            for doc in yaml.safe_load_all(path.read_text(encoding="utf-8")):
+                if (doc and doc.get("apiVersion", "").startswith("kyverno.io/")
+                        and doc.get("kind") in ("ClusterPolicy", "Policy", "CleanupPolicy",
+                                                "ClusterCleanupPolicy", "PolicyException")):
+                    legacy.append(str(path.relative_to(policies)))
+    if legacy:
+        raise RuntimeError(
+            f"Kyverno {engine_version} removes legacy policy execution; migrate and accept all "
+            "owned policies and exceptions before upgrading: " + ", ".join(legacy)
+        )
 
 
 def verify_engine(kyverno):

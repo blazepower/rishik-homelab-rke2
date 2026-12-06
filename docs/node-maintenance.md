@@ -61,13 +61,82 @@ Do not enable Kured solely to restore this metric.
 2. RKE2 1.36: server first, worker2, worker1.
 3. RKE2 1.37: a separate plan after the entire 1.36 fleet is accepted.
 
-The initial proposals are RKE2 `v1.36.6+rke2r1`, then `v1.37.2+rke2r1`,
-and Ubuntu kernel `7.0.0-43-generic`. These are **proposals, not deployment
-clearance**. Review target release notes and the actual Canal/CoreDNS,
+The refreshed RKE2 proposals are `v1.36.7+rke2r1`, then `v1.37.3+rke2r1`
+(published December 2, 2026); `policy.json` pins each publisher's
+`rke2.linux-amd64.tar.gz` SHA256. The older `.6`/`.2` proposals are superseded.
+The existing Ubuntu kernel source proposal is unchanged and must be
+refreshed against actual APT/reboot acceptance separately. These are
+**proposals, not deployment clearance**. Review target release notes and the actual Canal/CoreDNS,
 Longhorn/CSI, Kyverno, Traefik, Intel GPU and Ubuntu combinations before
 using `--compatibility-reviewed`. An OS support matrix is not evidence that
 all installed addons support that Kubernetes version. Major etcd transitions
 also need backup-tool compatibility review.
+
+### Versioned compatibility review (December 6, 2026)
+
+This is source/vendor evidence, not a current live inventory. Refresh actual
+nodes, chart/app versions, controller images, CRDs and policy actions with the
+parent operator before planning. A chart's lower bound is not a tested upper
+Kubernetes version or acceptance of this RKE2/Ubuntu/GPU/storage combination.
+The [1.36 SUSE OS matrix](https://www.suse.com/suse-rke2/support-matrix/all-supported-versions/rke2-v1-36/)
+and [1.37 matrix](https://www.suse.com/suse-rke2/support-matrix/all-supported-versions/rke2-v1-37/)
+include Ubuntu 26.04 but are revised only through the earlier `.6`/`.2`
+releases; they do not certify this latest-patch addon combination.
+
+| Component / exact source | Vendor evidence | Remaining rollout gate |
+| --- | --- | --- |
+| RKE2 `v1.36.7+rke2r1` then `v1.37.3+rke2r1` | [1.36 release notes](https://docs.rke2.io/release-notes/v1.36.X#release-v1367rke2r1), [1.37 release notes](https://docs.rke2.io/release-notes/v1.37.X#release-v1373rke2r1): published non-prereleases; etcd `3.6.14-k3s3` then `3.7.1-k3s3`, containerd `2.3.7-k3s1`, runc `1.4.4`, CoreDNS `1.14.7`, Canal Flannel `0.28.11` / Calico `3.33.1` | Read urgent Kubernetes upgrade notes and tagged bundled-chart changes; verify actual CNI/DNS/network-policy behavior. Release publication is not proof of stable-channel hardening or addon acceptance. |
+| Windows kubectl `v1.36.7` | [Published client](https://dl.k8s.io/release/stable-1.36.txt), [publisher SHA256](https://dl.k8s.io/release/v1.36.7/bin/windows/amd64/kubectl.exe.sha256), [tagged Go pin](https://github.com/kubernetes/kubernetes/blob/v1.36.7/.go-version) `1.26.11`, [one-minor skew](https://kubernetes.io/releases/version-skew-policy/#kubectl) | Within skew for every 1.35/1.36/1.37 API stage; its source Go branch is within the [current Go support policy](https://go.dev/doc/devel/release). Parent verifies downloaded hash, actual client version/build and current security status before replacing binaries or making a fresh plan. The historical 1.34.2 client cannot operate against 1.36. |
+| Longhorn chart/app `1.12.1` | [Versioned installation requirements](https://longhorn.io/docs/1.12.1/deploy/install/#kubernetes-version): Kubernetes >=1.25; [1.12 commercial matrix](https://www.suse.com/suse-longhorn/support-matrix/all-supported-versions/longhorn-v1-12-x/) supports certified distributions, subject to entitlement | **Tested upper support for this 1.36/1.37 combination remains unproven**; the commercial statement is not version-specific release-test or upstream-install entitlement evidence. Require version-specific vendor/CSI evidence and actual volume attach, replica health, RWX/NFS and recovery checks before either minor. Do not upgrade storage during controller recovery. |
+| Traefik desired chart `42.4.1` / app `3.7.19`; reported baseline chart `42.3.1` / app `3.7.17` | Exact [42.4.1](https://github.com/traefik/traefik-helm-chart/blob/v42.4.1/traefik/Chart.yaml) and [42.3.1](https://github.com/traefik/traefik-helm-chart/blob/v42.3.1/traefik/Chart.yaml) metadata: Kubernetes >=1.30 | Lower bound only, not a tested 1.36/1.37 RKE2 matrix. Confirm delivered version, CRDs/RBAC, endpoints, TLS and workload-specific routes. Standalone Flux Traefik is not the RKE2 bundled `rke2-traefik` chart. |
+| MetalLB chart/app `0.16.2` | [Tagged chart](https://github.com/metallb/metallb/blob/v0.16.2/charts/metallb/Chart.yaml): Kubernetes >=1.19 | No exact tested 1.36/1.37 upper matrix established here. Check actual Canal and kube-proxy mode, L2/BGP announcements, pools and route reachability; preserve the scoped speaker policy exception. No BGP/backend migration. |
+| NFS CSI chart/app `4.13.6` | [Tagged compatibility table](https://github.com/kubernetes-csi/csi-driver-nfs/blob/v4.13.6/README.md#container-images--kubernetes-compatibility): GA, Kubernetes 1.21+; [exact chart](https://github.com/kubernetes-csi/csi-driver-nfs/blob/v4.13.6/charts/v4.13.6/csi-driver-nfs/Chart.yaml) | Published support floor, not exact tested 1.36/1.37 evidence. Verify sidecars, kubelet mount propagation, both worker controller placements and existing NFS mount/recovery. |
+| Intel GPU plugin/operator `0.37.1` | [Tagged support table](https://github.com/intel/intel-device-plugins-for-kubernetes/blob/v0.37.1/README.md#supported-kubernetes-versions): release-0.37 supports 1.37; release-0.36 supports 1.36; newer plugins should work on older Kubernetes, with a CRD caveat | 0.37.1 on the 1.35/1.36 bridge is not the matching-minor matrix entry. Confirm operator/NFD/CRDs, extended resources, driver/device nodes and an actual isolated hardware-transcode check on the accepted kernel. Do not downgrade the plugin or move Plex to satisfy a table. |
+| Flux desired `2.10.1` | [Tagged release](https://github.com/fluxcd/flux2/releases/tag/v2.10.1) binds source/kustomize `1.10.2`, helm `1.7.2`, notification `1.10.1`; [current installation support](https://fluxcd.io/flux/installation/#prerequisites) covers 1.35/1.36/1.37 | Verify all actual controller versions and CRDs, Kustomization/HelmRelease readiness and normal reconciliation. [Tagged e2e](https://github.com/fluxcd/flux2/blob/v2.10.1/.github/workflows/e2e.yaml) targets the oldest supported 1.35; current broad support is not proof of this cluster's upgraded admission/CRDs. |
+| Kyverno held chart `3.9.2` / engine `1.19.2`; proposed `3.10.0` / `1.20.0` | [Installation](https://kyverno.io/docs/installation/installation/#helm-chart), [release support](https://kyverno.io/docs/installation/releases/): current 1.20 supports Kubernetes 1.34-1.37; [migration guide](https://kyverno.io/docs/guides/migration-to-cel/) removes legacy execution in 1.20 | **Blocked until the [audit-preserving CEL gates](policies.md#held-cel-migration-source-and-activation-gates) pass.** Keeping 1.19 for migration is not current community patch-support clearance. No chart/CLI-only bump while legacy source remains. |
+
+The exact Linux RKE2 archive hashes are
+`0248a218604ad73efc65fe76563abc80e4dde4283164a3e20d2af5a78b363bbf`
+for 1.36.7 and
+`500f3c7721f56b9a7765de6936995138e230022b94dee3b52fd2bec5eaa4eb51`
+for 1.37.3, from their
+[1.36 publisher checksum file](https://github.com/rancher/rke2/releases/download/v1.36.7%2Brke2r1/sha256sum-amd64.txt)
+and [1.37 publisher checksum file](https://github.com/rancher/rke2/releases/download/v1.37.3%2Brke2r1/sha256sum-amd64.txt).
+No release archive or host binary is installed by this source review.
+
+### Dependent rollout and recovery prerequisites
+
+Protected controller recovery and its already-approved OS maintenance come
+first. Preserve the controller cordon, Kured suspension, exact historical
+volume quarantine and all workload exceptions. Finish the migration source
+and native/admission/report acceptance on the current fleet; perform its
+policy cutover and then Kyverno upgrade as distinct, observed steps before
+RKE2 minor upgrades. Do not combine node or admission disruption.
+
+For each RKE2 minor, require a fresh existing-runner plan bound to the actual
+client/API/source and refreshed addon evidence. Verify a private, usable
+pre-upgrade etcd snapshot with the matching reviewed `etcdutl` major, retained
+server-token recovery material held only by the operator, original binaries,
+configuration and workload-data recovery paths. Never put that material in
+Git or child-session evidence. The 1.37 etcd-major transition needs an
+explicitly supported restore procedure; the pinned backup tool alone does
+not make an etcd downgrade safe.
+
+Follow [RKE2's server-first, one-minor-at-a-time order](https://docs.rke2.io/upgrades/manual):
+sole server, worker2 canary, worker1. After each node verify API/etcd,
+Canal/CoreDNS, storage copies/mounts, admission/PolicyReports, Flux delivery,
+MetalLB/Traefik reachability and GPU-dependent workload behavior. The entire
+1.36 fleet must be accepted before a separate 1.37 plan starts. If a gate
+fails, stop new disruption; retain the exact failed-step and backup evidence
+and use the existing protected recovery process. No forced eviction, replica
+reduction, broad exemption, retention cleanup or Plex migration is part of
+this sequence.
+
+Rollback is not a version-string decrement. Kubernetes minor downgrades are
+not assumed supported; etcd 3.7 data cannot be assumed readable by 3.6, and
+Helm rollback does not automatically restore CRDs or removed policy
+execution. Obtain a vendor-supported snapshot/engine/CRD recovery path and
+fresh policy/storage acceptance before any such recovery action.
 
 The intentionally cordoned controller stays cordoned. Kured stays suspended.
 The sole control-plane restart/reboot causes an API/etcd interruption.
