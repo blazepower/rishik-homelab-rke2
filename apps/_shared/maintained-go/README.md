@@ -23,8 +23,8 @@ VPN settings and original linker values remain unchanged. The manifest declares
 these changes separately: this Gluetun build is no longer compiler-only.
 
 The inherited Alpine 3.22 runtime upgrades **only** the six packages locked in
-`security.runtime_packages`: `pcre2=10.46-r1`, `libcrypto3=3.5.9-r0`,
-`libssl3=3.5.9-r0`, `musl=1.2.5-r13`, `musl-utils=1.2.5-r13` and `zlib=1.4-r0`.
+`security.runtime_packages`: `pcre2=10.46-r1`, `libcrypto3=3.5.10-r0`,
+`libssl3=3.5.10-r0`, `musl=1.2.5-r13`, `musl-utils=1.2.5-r13` and `zlib=1.4-r0`.
 These versions are available in the original stable branch's signed amd64
 package index; no edge repository, floating upgrade or distribution migration
 is used. The ABI-coupled OpenSSL libraries are pinned together. Native acceptance
@@ -39,6 +39,17 @@ The scanner reported these library findings as **UNKNOWN**, some with scores
 up to 8.1: zero HIGH/CRITICAL counters were not evidence of a patched image.
 PCRE2's backport addresses CVE-2026-89157 and CVE-2026-89161; the former's
 32-bit applicability must not be generalized to the other advisory.
+
+The December 6 refresh found OpenSSL 3.5.9-r0 in the currently pinned derivative,
+not merely in its recipe. The stable amd64 index now provides 3.5.10-r0.
+The coupled library update includes Alpine's 3.5.9-r1/r2 backports and the
+upstream [November 17](https://openssl-library.org/news/secadv/20261117.txt)
+and [November 24](https://openssl-library.org/news/secadv/20261124.txt) fixes.
+Those advisories have configuration-dependent exposure; installed affected
+versions do not prove a reachable exploit. This recipe change is not a new
+accepted artifact: native APK signature/inventory checks, immutable publication,
+fresh image scanning and separate guarded rollout remain required. The deployed
+HelmRelease pin and already accepted Go compiler/module overlay are unchanged.
 
 The actual patched source passes upstream short tests and govulncheck v1.9.0
 source **and actual built-binary** scans. JSON mode can return exit zero with
