@@ -34,8 +34,9 @@ not native acceptance or publication. Existing source and actual-binary
 advisory gates must pass against current metadata; UNKNOWN image findings
 must remain visible rather than being treated as zero.
 
-The inherited Alpine 3.22 runtime upgrades **only** the seven packages locked in
-`security.runtime_packages`: `pcre2=10.46-r1`, `libcrypto3=3.5.10-r0`,
+The inherited Alpine 3.22 runtime upgrades **only** the ten packages locked in
+`security.runtime_packages`: `busybox=1.37.0-r21`, `busybox-binsh=1.37.0-r21`,
+`ssl_client=1.37.0-r21`, `pcre2=10.46-r1`, `libcrypto3=3.5.10-r0`,
 `libssl3=3.5.10-r0`, `musl=1.2.5-r13`, `musl-utils=1.2.5-r13`,
 `openvpn=2.6.23-r1` and `zlib=1.4-r0`.
 These versions are available in the original stable branch's signed amd64
@@ -44,6 +45,17 @@ is used. The ABI-coupled OpenSSL libraries are pinned together. Native acceptanc
 compares the complete actual before/after APK inventories and rejects any
 undeclared package, version or architecture change. Inherited vendor layers
 remain intact, but the explicit package overlay is not whole-rootfs identity.
+
+The complete December 9 candidate scan retained three HIGH package occurrences
+of one advisory, CVE-2026-140044, in the BusyBox source-package family.
+The coupled `busybox`, `busybox-binsh` and `ssl_client` pins move only those
+already-installed packages from 1.37.0-r20 to Alpine's fixed 1.37.0-r21.
+The stable index signature is checked against the unchanged vendor APK keyring;
+native installation also retains APK's default signature verification.
+All earlier application, module, compiler and other runtime-package pins stay
+unchanged. This addresses the affected package versions, not proof of a
+reachable BusyBox httpd exploit. Complete installed-package comparisons reject
+hidden additions or upgrades, and exact-image scanning remains required.
 
 The primary [Alpine 3.22 security database](https://secdb.alpinelinux.org/v3.22/main.json)
 records the OpenSSL fixes at 3.5.8-r0, musl CVE-2026-107891 at 1.2.5-r13,
