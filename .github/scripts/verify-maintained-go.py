@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tarfile
 import time
 import urllib.request
 import zipfile
@@ -121,6 +122,32 @@ def proof_binary(image, app, scratch, builder, compiler):
     finally:
         docker("rm", container)
         (scratch / "application.elf").unlink(missing_ok=True)
+
+
+def export_image(image_id, binary_sha256, identity, path):
+    assert re.fullmatch(r"sha256:[0-9a-f]{64}", image_id), "Expected an accepted local image ID"
+    assert re.fullmatch(r"[0-9a-f]{64}", binary_sha256), "Expected an accepted ELF hash"
+    assert not path.exists(), "Retain the existing image archive instead of overwriting it"
+    docker("image", "save", "--output", str(path), image_id)
+    with tarfile.open(path, "r:") as archive:
+        manifest = json.load(archive.extractfile("manifest.json"))
+        assert len(manifest) == 1, "Expected exactly the accepted image"
+        config_bytes = archive.extractfile(manifest[0]["Config"]).read()
+        config = json.loads(config_bytes)
+        archived_identity = runtime_identity({
+            "Architecture": config["architecture"], "Os": config["os"],
+            "Created": config["created"], "Config": config["config"],
+            "RootFS": {"Type": config["rootfs"]["type"], "Layers": config["rootfs"]["diff_ids"]},
+        })
+        assert archived_identity == identity, "Saved runtime identity differs from the accepted image"
+        assert len(manifest[0]["Layers"]) == len(identity["RootFS"]["Layers"]), "Saved layers missing"
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    return {"file": path.name, "format": "docker-archive", "sha256": digest,
+            "bytes": path.stat().st_size, "image_id": image_id,
+            "binary_sha256": binary_sha256,
+            "config_sha256": hashlib.sha256(config_bytes).hexdigest(),
+            "state": "saved_and_identity_verified"}
 
 
 def apk_inventory(image, scratch, name):
@@ -310,6 +337,15 @@ def main():
             report["native"] = native_gluetun(tag, app)
             for key in ("native_startup_exit", "healthcheck_exit"):
                 assert report["native"][key] == report["vendor_native"][key], key
+            archive = ROOT / "maintained-go-gluetun-image.tar"
+            report["publication_stage"] = "native_accepted_archive_pending"
+            report["image_archive"] = {"file": archive.name, "state": "save_pending",
+                                       "image_id": report["image_id"],
+                                       "binary_sha256": report["binary"]["sha256"]}
+            report["image_archive"].update(export_image(
+                report["image_id"], report["binary"]["sha256"],
+                report["accepted_runtime_identity"], archive,
+            ))
         if args.publish:
             report["publication_stage"] = "native_accepted_push_pending"
             result = docker("push", tag).stdout

@@ -1,10 +1,12 @@
 """Focused fail-closed tests for actual ELF acceptance."""
 import hashlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import shutil
 import subprocess
+import tarfile
 import unittest
 from unittest.mock import patch
 
@@ -113,6 +115,71 @@ class OpenVpnExecutableTest(unittest.TestCase):
     def test_rejects_missing_native_version_output(self):
         with self.assertRaises(AssertionError):
             self.execute("")
+
+
+class ImageArchiveTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = module.ROOT / ".maintained-go-unit"
+        self.directory.mkdir(exist_ok=False)
+        self.path = self.directory / "image.tar"
+        self.identity = module.runtime_identity(RuntimeIdentityTest().fixture())
+        self.config = json.dumps({
+            "architecture": self.identity["Architecture"], "os": self.identity["Os"],
+            "created": self.identity["Created"], "config": self.identity["Config"],
+            "rootfs": {"type": "layers", "diff_ids": self.identity["RootFS"]["Layers"]},
+        }).encode()
+        self.image_id = "sha256:" + "c" * 64
+        self.binary_sha256 = hashlib.sha256(b"synthetic accepted ELF").hexdigest()
+
+    def tearDown(self):
+        shutil.rmtree(self.directory)
+
+    def save(self, *args):
+        with tarfile.open(self.path, "w") as archive:
+            for name, data in (
+                ("manifest.json", json.dumps([{"Config": "config.json", "Layers": ["layer.tar"]}]).encode()),
+                ("config.json", self.config),
+                ("layer.tar", b"synthetic layer"),
+            ):
+                member = tarfile.TarInfo(name)
+                member.size = len(data)
+                archive.addfile(member, io.BytesIO(data))
+        return subprocess.CompletedProcess(args, 0, stdout="")
+
+    def test_saves_accepted_image_id_and_binds_archive_bytes_to_native_elf(self):
+        with patch.object(module, "docker", side_effect=self.save) as docker:
+            result = module.export_image(self.image_id, self.binary_sha256, self.identity, self.path)
+        docker.assert_called_once_with("image", "save", "--output", str(self.path), self.image_id)
+        self.assertEqual(result["image_id"], self.image_id)
+        self.assertEqual(result["binary_sha256"], self.binary_sha256)
+        self.assertEqual(result["config_sha256"], hashlib.sha256(self.config).hexdigest())
+        self.assertEqual(result["sha256"], hashlib.sha256(self.path.read_bytes()).hexdigest())
+        self.assertEqual(result["bytes"], self.path.stat().st_size)
+        self.assertEqual(result["state"], "saved_and_identity_verified")
+
+    def test_rejects_archive_for_a_different_runtime_and_preserves_it(self):
+        config = json.loads(self.config)
+        config["config"]["User"] = "0"
+        self.config = json.dumps(config).encode()
+        with patch.object(module, "docker", side_effect=self.save), \
+                self.assertRaisesRegex(AssertionError, "runtime identity differs"):
+            module.export_image(self.image_id, self.binary_sha256, self.identity, self.path)
+        self.assertTrue(self.path.exists())
+
+    def test_failed_save_preserves_partial_archive_and_propagates_error(self):
+        def fail(*args):
+            self.path.write_bytes(b"partial image archive")
+            raise RuntimeError("Docker save failed")
+
+        with patch.object(module, "docker", side_effect=fail), \
+                self.assertRaisesRegex(RuntimeError, "Docker save failed"):
+            module.export_image(self.image_id, self.binary_sha256, self.identity, self.path)
+        self.assertEqual(self.path.read_bytes(), b"partial image archive")
+        with patch.object(module, "docker") as docker, self.assertRaisesRegex(
+            AssertionError, "Retain the existing image archive",
+        ):
+            module.export_image(self.image_id, self.binary_sha256, self.identity, self.path)
+        docker.assert_not_called()
 
 
 class RuntimeIdentityTest(unittest.TestCase):

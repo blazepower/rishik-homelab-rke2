@@ -112,6 +112,21 @@ container. Gluetun's native startup rejects the missing default route and
 reports its native unhealthy state without keys, NET_ADMIN or privileged
 network workarounds. That is not acceptance of a real VPN connection.
 
+After native acceptance, the existing Gluetun job saves that exact local image
+by its immutable Docker image ID, without rebuilding or authenticating to a
+registry. The helper compares the saved execution configuration, ordered layer
+hashes, platform and creation metadata with the existing accepted runtime
+identity, rather than assuming a Docker-local descriptor ID is a config digest.
+It records that local ID, the separate config digest, archive SHA-256, byte
+length and accepted ELF hash.
+The existing evidence artifact retains both the JSON and
+`maintained-go-gluetun-image.tar`; Stash remains JSON-only. A failed save keeps
+any partial archive and the explicit pending stage for inspection, not acceptance.
+The archive enables an independent complete-image scan with real APK and ELF
+package coverage. Such a scan must retain UNKNOWN/unfixed/suppressed findings
+and its database timestamp; it does not certify untracked vendor executables
+such as `openvpn2.5`, lower-layer exposure, or production VPN behavior.
+
 PRs never publish. After exact-head PR checks and merge, explicitly dispatch
 `maintained-go-build.yaml` on master with `publish=true`. Each accepted local
 artifact is pushed without rebuilding, pulled by immutable digest and its
