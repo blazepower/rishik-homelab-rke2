@@ -12,6 +12,13 @@ x/term and x/sync minimum-version closure. Build the release root module with
 `GOWORK=off`, excluding ancillary compliance/documentation/UI-generator modules.
 Actual linked dependency comparisons must reject changes outside those six
 pairs. Both ELF programs retain symbol tables and use the patched compiler.
+The December 9 refresh advances only the compiler to Go 1.27.5 and the already
+declared x/net and x/crypto pins to 0.64.0 and 0.60.0 respectively; the latter
+is required by x/net's module graph. The other four overlay versions, application
+source, UI and vendor runtime remain unchanged. The earlier candidate now has
+16 UNKNOWN package occurrences in the December 9 database. These new bytes
+require their own native and image checks; neither candidate is cleared by an
+older scan.
 Source and binary advisory checks reject function and package-wide findings;
 module-only matches and authoritative database timestamps remain in evidence.
 Prefetch only the selected real upstream test packages with `go list -deps -test`
