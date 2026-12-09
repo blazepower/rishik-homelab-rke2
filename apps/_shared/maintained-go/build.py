@@ -36,7 +36,7 @@ def advisory_summary(text, mode, version):
 
 def main():
     settings = json.loads(Path("/build/settings.json").read_text())
-    assert run("go", "version").split()[2] == "go1.27.4"
+    assert run("go", "version").split()[2] == settings["compiler"]
     assert run("git", "rev-parse", "HEAD") == settings["revision"]
     security = settings.get("security")
     patch = Path("/build/security.patch")

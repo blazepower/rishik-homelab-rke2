@@ -95,7 +95,7 @@ def validate_security_proof(app, source, info, patch):
         assert scan["symbol_or_package_wide_findings"] == 0
 
 
-def proof_binary(image, app, scratch, builder):
+def proof_binary(image, app, scratch, builder, compiler):
     container = docker("create", image).stdout.strip()
     try:
         docker("cp", container + ":" + app["binary"], str(scratch / "application.elf"))
@@ -105,7 +105,7 @@ def proof_binary(image, app, scratch, builder):
             f"type=bind,src={scratch},dst=/proof,readonly", builder,
             "go", "version", "-m", "/proof/application.elf",
         ).stdout
-        assert re.search(r"application\.elf: go1\.27\.4\b", info), info
+        assert re.search(r"application\.elf: " + re.escape(compiler) + r"\b", info), info
         source = json.loads((scratch / "source.json").read_text())
         assert source["revision"] == app["revision"]
         assert source["binary_sha256"] == hashlib.sha256((scratch / "application.elf").read_bytes()).hexdigest()
@@ -223,12 +223,15 @@ def main():
     args = parser.parse_args()
     lock = json.loads((BUILD / "sources.json").read_text())
     app = lock["applications"][args.app]
+    assert ("compiler" in app) == ("builder" in app), "Compiler/builder overrides must be paired"
+    compiler = app.get("compiler", lock["compiler"])
+    builder = app.get("builder", lock["builder"])
     scratch = ROOT / ".maintained-go" / args.app
     scratch.mkdir(parents=True, exist_ok=False)
     report = {"app": args.app, "head": run("git", "rev-parse", "HEAD").stdout.strip(),
               "workflow_head": os.environ.get("GITHUB_SHA"),
               "vendor": app["vendor"], "source_revision": app["revision"],
-              "compiler": lock["compiler"], "builder": lock["builder"],
+              "compiler": compiler, "builder": builder,
               "generator": lock["generator"], "published": False,
               "publication_stage": "native_or_build_incomplete"}
     output = ROOT / ("maintained-go-" + args.app + "-evidence.json")
@@ -238,7 +241,8 @@ def main():
         original = json.loads(docker("image", "inspect", app["vendor"]).stdout)[0]
         run("git", "clone", "--quiet", "--no-checkout", app["repository"], str(scratch / "upstream"))
         run("git", "-C", str(scratch / "upstream"), "checkout", "--quiet", app["revision"])
-        settings = {**app, "app": args.app, "builder": lock["builder"], "generator": lock["generator"]}
+        settings = {**app, "app": args.app, "compiler": compiler, "builder": builder,
+                    "generator": lock["generator"]}
         expected_version = None
         if args.app == "stash":
             expected_version = docker("run", "--rm", "--network", "none", app["vendor"], "stash", "--version").stdout.strip()
@@ -269,7 +273,7 @@ def main():
             assert re.fullmatch(r"[a-z0-9][a-z0-9+_.-]*", name)
             assert re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9+_.~:-]*", version)
         docker("build", "--platform", "linux/amd64", "--progress", "plain",
-               "--build-arg", "BUILDER=" + lock["builder"], "--build-arg", "VENDOR=" + app["vendor"],
+               "--build-arg", "BUILDER=" + builder, "--build-arg", "VENDOR=" + app["vendor"],
                "--build-arg", "GENERATOR=" + lock["generator"],
                "--build-arg", "RUNTIME_PACKAGES=" + " ".join(name + "=" + version for name, version in packages.items()),
                "--build-arg", "BINARY=" + app["binary"], "-f", str(BUILD / "Dockerfile"),
@@ -282,7 +286,7 @@ def main():
         report["image_id"] = actual["Id"]
         report["accepted_runtime_identity"] = runtime_identity(actual)
         report["vendor_layers_preserved"] = len(inherited)
-        report["binary"] = proof_binary(tag, app, scratch, lock["builder"])
+        report["binary"] = proof_binary(tag, app, scratch, builder, compiler)
         if packages:
             before = apk_inventory(app["vendor"], scratch, "vendor")
             after = apk_inventory(tag, scratch, "actual")
@@ -323,7 +327,7 @@ def main():
             report["pulled_runtime_identity"] = runtime_identity(pulled)
             assert report["pulled_runtime_identity"] == report["accepted_runtime_identity"], \
                 "Published runtime config/platform/creation/filesystem differs from the accepted local artifact"
-            registry_proof = proof_binary(immutable, app, scratch, lock["builder"])
+            registry_proof = proof_binary(immutable, app, scratch, builder, compiler)
             assert registry_proof["sha256"] == report["binary"]["sha256"]
             report.update(published=True, image=immutable, published_image=published, amd64_digest=amd64,
                           publication_stage="accepted")

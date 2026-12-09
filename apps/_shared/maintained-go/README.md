@@ -5,8 +5,9 @@ HelmRelease is changed here. Deployment remains a separate serial operation
 behind fresh storage/backup gates; retain all existing read-only CA guards.
 
 `sources.json` locks public source, original amd64 runtime, app version and the
-Go 1.27.4 musl builder. The runtime inherits every vendor layer, configuration,
-entrypoint, user and healthcheck. Stash replaces only the application binary.
+musl builder. Stash retains the shared Go 1.27.4 compiler/builder; Gluetun
+overrides that pair with pinned Go 1.27.5. The runtime inherits every vendor
+layer, configuration, entrypoint, user and healthcheck. Stash replaces only the application binary.
 Gluetun additionally has the explicit security overlay described below;
 license and corresponding-source/build evidence are added under
 `/usr/share/maintained-go`. Original upstream repositories and exact revisions
@@ -21,6 +22,17 @@ circl, compress, x/crypto, x/net and x/text plus their required module graph.
 Exact post-patch module-file hashes reject drift; application source, version,
 VPN settings and original linker values remain unchanged. The manifest declares
 these changes separately: this Gluetun build is no longer compiler-only.
+
+The December 9 refresh adds Go 1.27.5 and x/net v0.64.0 for the newly published
+Go HTTP/JSON/MIME advisories. x/net's declared module graph requires
+x/crypto v0.60.0; only those two selected module versions change from the
+previous overlay. The original source revision, other selected modules,
+generator and Stash compiler remain unchanged. The Go module checksum
+database authenticates the new module downloads; updated patch and module-file
+SHA-256 locks bind the resulting graph. These are source-preparation claims,
+not native acceptance or publication. Existing source and actual-binary
+advisory gates must pass against current metadata; UNKNOWN image findings
+must remain visible rather than being treated as zero.
 
 The inherited Alpine 3.22 runtime upgrades **only** the seven packages locked in
 `security.runtime_packages`: `pcre2=10.46-r1`, `libcrypto3=3.5.10-r0`,
@@ -89,7 +101,7 @@ derivative is **not** an official Stash distribution.
 The locked gqlgen version cannot load Go 1.27 export data. Its generated
 source is prepared separately with pinned Go 1.26.11. Its module files stay
 unchanged in both stages; Gluetun permits only the hash-locked patch above.
-The shipped application is compiled with Go 1.27.4,
+Gluetun is compiled with Go 1.27.5 and Stash with its retained Go 1.27.4,
 and acceptance checks that actual runtime ELF, not the generator toolchain.
 
 Hosted Linux CI copies the actual rebuilt ELF out of the runtime image,

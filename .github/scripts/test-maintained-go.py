@@ -55,7 +55,7 @@ class ArtifactGateTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.directory)
 
-    def execute(self, compiler="go1.27.4", claimed_hash=None):
+    def execute(self, compiler="go1.27.5", claimed_hash=None, expected_compiler="go1.27.5"):
         binary = b"synthetic ELF fixture"
         source = {"revision": "fixture-revision", "app": "gluetun",
                   "binary_sha256": claimed_hash or hashlib.sha256(binary).hexdigest()}
@@ -72,10 +72,10 @@ class ArtifactGateTest(unittest.TestCase):
 
         with patch.object(module, "docker", side_effect=docker):
             return module.proof_binary("fixture", {"binary": "/binary", "revision": "fixture-revision"},
-                                       self.directory, "fixture-builder")
+                                       self.directory, "fixture-builder", expected_compiler)
 
     def test_rejects_old_actual_application_compiler(self):
-        for compiler in ("go1.25.11", "go1.27.3"):
+        for compiler in ("go1.25.11", "go1.27.3", "go1.27.4"):
             with self.subTest(compiler=compiler), self.assertRaises(AssertionError):
                 self.execute(compiler=compiler)
 
@@ -84,8 +84,13 @@ class ArtifactGateTest(unittest.TestCase):
             self.execute(claimed_hash="0" * 64)
 
     def test_accepts_actual_patched_binary_bound_to_source_evidence(self):
-        self.assertIn("go1.27.4", self.execute()["actual_elf_buildinfo"])
+        self.assertIn("go1.27.5", self.execute()["actual_elf_buildinfo"])
         self.assertFalse((self.directory / "application.elf").exists())
+
+    def test_retains_a_different_applications_explicit_compiler(self):
+        self.assertIn("go1.27.4", self.execute(
+            compiler="go1.27.4", expected_compiler="go1.27.4",
+        )["actual_elf_buildinfo"])
 
 
 class OpenVpnExecutableTest(unittest.TestCase):
@@ -145,7 +150,7 @@ class SecurityOverlayTest(unittest.TestCase):
         patch = b"synthetic module patch"
         security = {"patch": {"sha256": hashlib.sha256(patch).hexdigest(),
                               "module_sha256": {"go.mod": "mod-hash", "go.sum": "sum-hash"}},
-                    "modules": {"golang.org/x/net": "v0.62.0"}, "govulncheck": "v1.9.0"}
+                    "modules": {"golang.org/x/net": "v0.64.0"}, "govulncheck": "v1.9.0"}
         app = {"security": security}
         source = {"security": json.loads(json.dumps(security)),
                   "module_sha256": security["patch"]["module_sha256"],
@@ -153,14 +158,14 @@ class SecurityOverlayTest(unittest.TestCase):
                   "advisory_scans": {mode: {"config": scanner_config(mode),
                                           "symbol_or_package_wide_findings": 0}
                                      for mode in ("source", "binary")}}
-        info = "\tdep\tgolang.org/x/net\tv0.62.0\th1:fixture\n"
+        info = "\tdep\tgolang.org/x/net\tv0.64.0\th1:fixture\n"
         return app, source, info, patch
 
     def test_requires_actual_elf_dependencies_not_only_claimed_source(self):
         app, source, info, patch = self.fixture()
         module.validate_security_proof(app, source, info, patch)
         with self.assertRaises(AssertionError):
-            module.validate_security_proof(app, source, info.replace("v0.62.0", "v0.47.0"), patch)
+            module.validate_security_proof(app, source, info.replace("v0.64.0", "v0.62.0"), patch)
 
     def test_rejects_changed_patch_and_different_scanned_binary(self):
         app, source, info, patch = self.fixture()
