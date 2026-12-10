@@ -59,7 +59,7 @@ spec:
     kaneo:
       image:
         repository: ghcr.io/usekaneo/kaneo
-        tag: "2.49.0@sha256:cd1826b1aba3ce736015cadf6f6c975d923aac00f4b6aaa7aedb29bc722dae49"
+        tag: "2.52.0@sha256:cb1f2eaf1e2e15a876e44b505728339ab5d1ef61387dc26e4e60cf01d28cb7fa"
         pullPolicy: IfNotPresent
       securityContext:
         allowPrivilegeEscalation: false
