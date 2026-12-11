@@ -207,6 +207,9 @@ jobs:
       - name: Test SAB codec guard
         run: python3 .github/scripts/test-sab-codec-guard.py
 
+      - name: Test qBittorrent seedbox registration retries
+        run: python3 -B .github/scripts/test-qbittorrent-vpn-sync.py
+
       - name: Test Calibre library bootstrap
         run: python3 .github/scripts/test-calibre-library-bootstrap.py
 

@@ -219,10 +219,19 @@ spec:
                   # Sync MAM dynamic seedbox IP
                   if [ -n "$IP" ] && [ "$IP" != "$LAST_IP" ]; then
                     echo "Updating MAM seedbox IP to $IP"
-                    RESP=$(curl -sfL -b "mam_id=$MAM_ID" \
-                      "https://www.myanonamouse.net/json/dynamicSeedbox.php" 2>&1)
-                    echo "MAM response: $RESP"
-                    LAST_IP="$IP"
+                    RESP=$(printf 'cookie = "mam_id=%s"\n' "$MAM_ID" |
+                      curl --config - --silent --show-error --max-time 30 \
+                        --write-out '\n%{http_code}' \
+                        "https://t.myanonamouse.net/json/dynamicSeedbox.php")
+                    CURL_STATUS=$?
+                    HTTP_STATUS=$(printf '%s\n' "$RESP" | tail -n 1)
+                    if [ "$CURL_STATUS" -eq 0 ] && [ "$HTTP_STATUS" = "200" ] &&
+                      printf '%s\n' "$RESP" | grep -Eq '"Success"[[:space:]]*:[[:space:]]*true[[:space:]]*[,}]'; then
+                      LAST_IP="$IP"
+                      echo "MAM seedbox IP registered successfully"
+                    else
+                      echo "ERROR: MAM seedbox registration failed (curl=$CURL_STATUS HTTP=$HTTP_STATUS); retrying next interval"
+                    fi
                   fi
                   sleep 300
                 done

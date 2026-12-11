@@ -26,6 +26,21 @@ Activation remains coordinator-owned and blocked on the recorded gates.
 - All qBittorrent traffic is forced through VPN (kill switch enabled)
 - Port forwarding enabled for better speeds and seeding
 
+### MyAnonamouse dynamic seedbox authorization
+
+The `vpn-sync` sidecar registers a changed VPN exit address through
+`https://t.myanonamouse.net/json/dynamicSeedbox.php`. The `www` host is not
+the seedbox API. Its `mam-credentials` Secret must contain a valid `MAM_ID`
+session with **Allow Session to set Dynamic Seedbox** enabled and an IP/ASN
+restriction compatible with the VPN.
+
+The updater records an address as registered only after HTTP 200 and
+`"Success": true`; transport errors, redirects and rejected sessions are logged
+without response bodies or credentials and retried after five minutes.
+An HTTP 403 with `Invalid session` requires a replacement session, not a
+qBittorrent password reset or disabled tracker authentication. Enter replacements
+through a masked prompt and publish only their encrypted SealedSecret.
+
 ## qBittorrent 5 migration
 
 The deployment uses LinuxServer `5.2.3_v2.0.14-ls471` (qBittorrent 5.2.3
