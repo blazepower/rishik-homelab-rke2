@@ -16,7 +16,7 @@ See `.github/security/fleet-native-app-ca-report.json` and the isolated checks:
 
 ## Overview
 
-- **Image**: `ghcr.io/pennydreadful/bookshelf:hardcover-v0.4.20.91` (original build pinned by digest)
+- **Image**: `ghcr.io/blazepower/bookshelf-compat` (digest-pinned compatibility derivative of `hardcover-v0.4.20.91`)
 - **Port**: 8787
 - **Access URL**: https://bookshelf.homelab
 - **Namespace**: media
@@ -61,6 +61,9 @@ Before publication, an exported-filesystem comparison verifies that every other
 file, including the bundled runtime and trust stores, is unchanged. The existing
 CA-overlay init containers and read-only mounts remain required.
 Published releases have unique tags; deploy only the reported immutable digest.
+The selected image and its unchanged factory-runtime binding are recorded in
+`.github/security/bookshelf-compat-runtime.json`, with the Linux publication
+and filesystem-comparison evidence.
 The pinned public upstream source plus `compat/qbittorrent-auth.patch` provide
 the corresponding source for the replacement assembly under GPL-3.0.
 

@@ -37,6 +37,7 @@ spec.loader.exec_module(guard)
 POLICY = guard.policy_keys(SHARED / "blocked-spkis.sha256")
 BASELINE = json.loads((ROOT / ".github" / "security" / "fleet-application-ca-report.json").read_text())
 MAINTAINED = json.loads((ROOT / ".github" / "security" / "maintained-go-runtime.json").read_text())
+BOOKSHELF = json.loads((ROOT / ".github" / "security" / "bookshelf-compat-runtime.json").read_text())
 EVIDENCE = ROOT / ".github" / "security" / "fleet-native-app-ca-report.json"
 SEERR = json.loads(EVIDENCE.read_text())["immutable_images"]["overseerr"]
 
@@ -65,7 +66,7 @@ def baseline(profile):
                 "native_node_version": SEERR["native_node_version"]}
     needle = "/" + profile + "@"
     historical = next(row for row in BASELINE["images"] if needle in row["running_imageID"])
-    candidate = MAINTAINED["images"].get(profile)
+    candidate = BOOKSHELF if profile == "bookshelf" else MAINTAINED["images"].get(profile)
     if candidate:
         reference = image(profile)
         canonical = reference.split(":")[0] + "@" + reference.split("@")[1]
@@ -74,7 +75,7 @@ def baseline(profile):
             assert candidate["vendor_public_stores_preserved"] is True
             # Adapt comparison fields, not the historical factory audit.
             return {**historical, "running_imageID": candidate["declared_imageID"],
-                    "immutable_amd64": candidate["declared_imageID"]}
+                    "immutable_amd64": candidate.get("immutable_amd64", candidate["declared_imageID"])}
     return historical
 
 
@@ -106,6 +107,16 @@ def readonly_probe(profile):
 
 
 class WiringTests(unittest.TestCase):
+    def test_bookshelf_derivative_binding_rejects_another_repository(self):
+        with mock.patch.dict(BOOKSHELF, {"declared_imageID": BOOKSHELF["declared_imageID"].replace(
+                "ghcr.io/blazepower/", "ghcr.io/another-owner/")}):
+            self.assertIn("pennydreadful/bookshelf@", baseline("bookshelf")["immutable_amd64"])
+
+    def test_bookshelf_derivative_binding_requires_the_audited_factory(self):
+        with mock.patch.dict(BOOKSHELF, {"factory_amd64": "unrelated.invalid/image@sha256:" + "0" * 64}):
+            with self.assertRaises(AssertionError):
+                baseline("bookshelf")
+
     def test_derivative_binding_rejects_another_repository_with_the_same_digest(self):
         candidate = MAINTAINED["images"]["gluetun"]
         with mock.patch.dict(candidate, {"declared_imageID": candidate["declared_imageID"].replace(
