@@ -148,6 +148,8 @@ spec:
             app:
               - path: /media/books
                 subPath: books
+              - path: /media/torrents
+                subPath: downloads/torrents
 
     defaultPodOptions:
       securityContext:

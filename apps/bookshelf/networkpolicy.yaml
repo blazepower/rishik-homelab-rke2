@@ -90,7 +90,7 @@ spec:
           port: 8080
         - protocol: TCP
           port: 8788
-    # Allow connection to SABnzbd download client
+    # Allow connection to download clients
     - to:
         - namespaceSelector:
             matchLabels:
@@ -99,6 +99,13 @@ spec:
             matchLabels:
               app.kubernetes.io/name: sabnzbd
               app.kubernetes.io/instance: sabnzbd
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: media
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: qbittorrent
+              app.kubernetes.io/instance: qbittorrent
       ports:
         - protocol: TCP
           port: 8080

@@ -33,6 +33,22 @@ Bookshelf serves as the primary book management interface, integrating with:
 - **Config PVC**: 1Gi Longhorn volume for application configuration
 - **Media Mount**: hostPath mount of `/media/rishik/Expansion` to `/media`
   - Books are stored at: `/media/books`
+  - Torrent downloads are mounted at `/media/torrents` from the same
+    `media-root` claim, matching qBittorrent's paths.
+
+### qBittorrent integration
+
+The persistent Bookshelf download-client settings use
+`qbittorrent.media.svc.cluster.local:8080` with category `books`.
+Configure credentials in the application, not in Git.
+The NetworkPolicy permits this connection on TCP 8080.
+
+The qBittorrent `books` category saves new downloads to
+`/media/torrents/complete/books`. Do not use `/media/books` as qBittorrent's
+save path: that path is not a persistent mount in its container.
+Bookshelf imports completed books into `/media/books`; Calibre-Web's staging
+bridge then discovers the imported EPUBs. Keep completed-download removal
+disabled for this client so book torrents remain available for seeding.
 
 ## Configuration
 
