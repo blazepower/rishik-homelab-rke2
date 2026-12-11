@@ -1,0 +1,198 @@
+diff --git a/src/NzbDrone.Core.Test/Download/DownloadClientTests/QBittorrentTests/QBittorrentProxyV2Fixture.cs b/src/NzbDrone.Core.Test/Download/DownloadClientTests/QBittorrentTests/QBittorrentProxyV2Fixture.cs
+new file mode 100644
+index 0000000..036b22f
+--- /dev/null
++++ b/src/NzbDrone.Core.Test/Download/DownloadClientTests/QBittorrentTests/QBittorrentProxyV2Fixture.cs
+@@ -0,0 +1,119 @@
++using System;
++using System.Net;
++using FluentAssertions;
++using Moq;
++using NUnit.Framework;
++using NzbDrone.Common.Http;
++using NzbDrone.Core.Download.Clients;
++using NzbDrone.Core.Download.Clients.QBittorrent;
++using NzbDrone.Test.Common;
++
++namespace NzbDrone.Core.Test.Download.DownloadClientTests.QBittorrentTests
++{
++    [TestFixture]
++    public class QBittorrentProxyV2Fixture : TestBase<QBittorrentProxyV2>
++    {
++        private QBittorrentSettings _settings;
++
++        [SetUp]
++        public void Setup()
++        {
++            _settings = new QBittorrentSettings
++            {
++                Host = "localhost",
++                Port = 8080,
++                Username = "fixture",
++                Password = "fixture-password"
++            };
++        }
++
++        [TestCase(HttpStatusCode.Unauthorized, true)]
++        [TestCase(HttpStatusCode.Forbidden, true)]
++        [TestCase(HttpStatusCode.NotFound, false)]
++        public void should_probe_api_before_authenticating(HttpStatusCode status, bool supported)
++        {
++            Mocker.GetMock<IHttpClient>()
++                .Setup(c => c.Execute(It.IsAny<HttpRequest>()))
++                .Returns<HttpRequest>(r => new HttpResponse(r, new HttpHeader(), string.Empty, status));
++
++            Subject.IsApiSupported(_settings).Should().Be(supported);
++        }
++
++        [TestCase(HttpStatusCode.OK, "Ok.")]
++        [TestCase(HttpStatusCode.NoContent, "")]
++        public void should_accept_successful_login_and_cache_session(HttpStatusCode status, string content)
++        {
++            Mocker.GetMock<IHttpClient>()
++                .Setup(c => c.Execute(It.IsAny<HttpRequest>()))
++                .Returns<HttpRequest>(r => r.Url.FullUri.EndsWith("/auth/login")
++                    ? new HttpResponse(r, new HttpHeader { { "Set-Cookie", "SID=fixture; HttpOnly" } }, content, status)
++                    : new HttpResponse(r, new HttpHeader(), "v5.2.4"));
++
++            Subject.GetVersion(_settings).Should().Be("5.2.4");
++            Subject.GetVersion(_settings).Should().Be("5.2.4");
++
++            Mocker.GetMock<IHttpClient>().Verify(
++                c => c.Execute(It.Is<HttpRequest>(r => r.Url.FullUri.EndsWith("/auth/login"))), Times.Once());
++        }
++
++        [Test]
++        public void should_reject_failed_login_body()
++        {
++            Mocker.GetMock<IHttpClient>()
++                .Setup(c => c.Execute(It.IsAny<HttpRequest>()))
++                .Returns<HttpRequest>(r => new HttpResponse(r, new HttpHeader(), "Fails."));
++
++            Action act = () => Subject.GetVersion(_settings);
++            act.Should().Throw<DownloadClientAuthenticationException>();
++        }
++
++        [TestCase(HttpStatusCode.Unauthorized)]
++        [TestCase(HttpStatusCode.Forbidden)]
++        public void should_reject_failed_login_status(HttpStatusCode status)
++        {
++            Mocker.GetMock<IHttpClient>()
++                .Setup(c => c.Execute(It.IsAny<HttpRequest>()))
++                .Returns<HttpRequest>(r => throw new HttpException(new HttpResponse(r, new HttpHeader(), "Unauthorized", status)));
++
++            Action act = () => Subject.GetVersion(_settings);
++            act.Should().Throw<DownloadClientAuthenticationException>();
++        }
++
++        [TestCase(HttpStatusCode.Unauthorized, false)]
++        [TestCase(HttpStatusCode.Forbidden, false)]
++        [TestCase(HttpStatusCode.Unauthorized, true)]
++        [TestCase(HttpStatusCode.Forbidden, true)]
++        public void should_retry_expired_session_only_once(HttpStatusCode status, bool permanentFailure)
++        {
++            var requests = 0;
++            Mocker.GetMock<IHttpClient>()
++                .Setup(c => c.Execute(It.IsAny<HttpRequest>()))
++                .Returns<HttpRequest>(r =>
++                {
++                    if (r.Url.FullUri.EndsWith("/auth/login"))
++                    {
++                        return new HttpResponse(r, new HttpHeader { { "Set-Cookie", "SID=fixture" } }, string.Empty, HttpStatusCode.NoContent);
++                    }
++
++                    requests++;
++                    return permanentFailure || requests == 1
++                        ? new HttpResponse(r, new HttpHeader(), "Unauthorized", status)
++                        : new HttpResponse(r, new HttpHeader(), "v5.2.4");
++                });
++
++            if (permanentFailure)
++            {
++                Action act = () => Subject.GetVersion(_settings);
++                act.Should().Throw<DownloadClientAuthenticationException>();
++            }
++            else
++            {
++                Subject.GetVersion(_settings).Should().Be("5.2.4");
++            }
++
++            requests.Should().Be(2);
++            Mocker.GetMock<IHttpClient>().Verify(
++                c => c.Execute(It.Is<HttpRequest>(r => r.Url.FullUri.EndsWith("/auth/login"))), Times.Exactly(2));
++        }
++    }
++}
+diff --git a/src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentProxyV2.cs b/src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentProxyV2.cs
+index 02e3201..b817659 100644
+--- a/src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentProxyV2.cs
++++ b/src/NzbDrone.Core/Download/Clients/QBittorrent/QBittorrentProxyV2.cs
+@@ -40,16 +40,11 @@ public bool IsApiSupported(QBittorrentSettings settings)
+                     return false;
+                 }
+ 
+-                if (response.StatusCode == HttpStatusCode.Forbidden)
++                if (response.StatusCode == HttpStatusCode.Forbidden || response.StatusCode == HttpStatusCode.Unauthorized)
+                 {
+                     return true;
+                 }
+ 
+-                if (response.StatusCode == HttpStatusCode.Unauthorized)
+-                {
+-                    throw new DownloadClientException("Failed to connect to qBittorrent. Check your settings and qBittorrent configuration.", new HttpException(response));
+-                }
+-
+                 if (response.HasHttpError)
+                 {
+                     throw new DownloadClientException("Failed to connect to qBittorrent, check your settings.", new HttpException(response));
+@@ -361,22 +356,28 @@ private string ProcessRequest(HttpRequestBuilder requestBuilder, QBittorrentSett
+ 
+             var request = requestBuilder.Build();
+             request.LogResponseContent = true;
+-            request.SuppressHttpErrorStatusCodes = new[] { HttpStatusCode.Forbidden };
++            request.SuppressHttpErrorStatusCodes = new[] { HttpStatusCode.Forbidden, HttpStatusCode.Unauthorized };
+ 
+             HttpResponse response;
+             try
+             {
+                 response = _httpClient.Execute(request);
+ 
+-                if (response.StatusCode == HttpStatusCode.Forbidden)
++                if (response.StatusCode == HttpStatusCode.Forbidden || response.StatusCode == HttpStatusCode.Unauthorized)
+                 {
+                     _logger.Debug("Authentication required, logging in.");
+ 
+                     AuthenticateClient(requestBuilder, settings, true);
+ 
+                     request = requestBuilder.Build();
++                    request.SuppressHttpErrorStatusCodes = new[] { HttpStatusCode.Forbidden, HttpStatusCode.Unauthorized };
+ 
+                     response = _httpClient.Execute(request);
++
++                    if (response.StatusCode == HttpStatusCode.Forbidden || response.StatusCode == HttpStatusCode.Unauthorized)
++                    {
++                        throw new DownloadClientAuthenticationException("Failed to authenticate with qBittorrent.");
++                    }
+                 }
+             }
+             catch (HttpException ex)
+@@ -425,7 +426,7 @@ private void AuthenticateClient(HttpRequestBuilder requestBuilder, QBittorrentSe
+                 catch (HttpException ex)
+                 {
+                     _logger.Debug("qbitTorrent authentication failed.");
+-                    if (ex.Response.StatusCode == HttpStatusCode.Forbidden)
++                    if (ex.Response.StatusCode == HttpStatusCode.Forbidden || ex.Response.StatusCode == HttpStatusCode.Unauthorized)
+                     {
+                         throw new DownloadClientAuthenticationException("Failed to authenticate with qBittorrent.", ex);
+                     }
+@@ -437,8 +438,8 @@ private void AuthenticateClient(HttpRequestBuilder requestBuilder, QBittorrentSe
+                     throw new DownloadClientUnavailableException("Failed to connect to qBittorrent, please check your settings.", ex);
+                 }
+ 
+-                // returns "Fails." on bad login
+-                if (response.Content != "Ok.")
++                // qBittorrent 5.2+ returns 204 with no body on successful login.
++                if (response.Content.IsNotNullOrWhiteSpace() && response.Content != "Ok.")
+                 {
+                     _logger.Debug("qbitTorrent authentication failed.");
+                     throw new DownloadClientAuthenticationException("Failed to authenticate with qBittorrent.");

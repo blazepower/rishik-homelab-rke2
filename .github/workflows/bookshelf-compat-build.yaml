@@ -1,0 +1,112 @@
+name: Build Bookshelf qBittorrent Compatibility
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - apps/bookshelf/compat/**
+      - .github/workflows/bookshelf-compat-build.yaml
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: "false"
+      IMAGE: ghcr.io/${{ github.repository_owner }}/bookshelf-compat
+      RELEASE: qbittorrent-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Fetch exact deployed application source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: pennydreadful/bookshelf
+          ref: f6f6f4be7ec052558fe804c68ecfcdb7da98ed45
+          path: upstream
+          persist-credentials: false
+
+      - name: Install matching .NET SDK
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 6.0.428
+
+      - name: Apply focused compatibility patch
+        working-directory: upstream
+        run: |
+          git apply --check ../apps/bookshelf/compat/qbittorrent-auth.patch
+          git apply ../apps/bookshelf/compat/qbittorrent-auth.patch
+          dotnet new globaljson --sdk-version 6.0.428 --roll-forward disable
+
+      - name: Test authentication behavior on Linux
+        working-directory: upstream
+        run: >-
+          dotnet test src/NzbDrone.Core.Test/Readarr.Core.Test.csproj
+          --configuration Release --framework net6.0
+          --filter FullyQualifiedName~QBittorrentProxyV2Fixture
+          --verbosity quiet -p:EnableAnalyzers=false
+          -p:AssemblyVersion=0.4.20.91
+          -p:RuntimeIdentifiers=linux-x64 -p:RuntimeIdentifier=linux-x64
+
+      - name: Build only the replacement managed assembly
+        working-directory: upstream
+        run: |
+          dotnet build src/NzbDrone.Core/Readarr.Core.csproj \
+            --configuration Release --framework net6.0 \
+            --runtime linux-musl-x64 --verbosity quiet \
+            -p:EnableAnalyzers=false -p:AssemblyVersion=0.4.20.91 \
+            -p:RuntimeIdentifiers=linux-musl-x64
+          cp _output/net6.0/linux-musl-x64/Readarr.Core.dll ../apps/bookshelf/compat/
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build isolated candidate without publication
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: apps/bookshelf/compat
+          platforms: linux/amd64
+          load: true
+          push: false
+          pull: true
+          provenance: false
+          tags: ${{ env.IMAGE }}:${{ env.RELEASE }}-amd64
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=GPL-3.0
+            io.homelab.bookshelf.upstream-revision=f6f6f4be7ec052558fe804c68ecfcdb7da98ed45
+
+      - name: Verify unchanged runtime, libraries, filesystem and trust stores
+        run: |
+          docker pull ghcr.io/pennydreadful/bookshelf@sha256:fd6183d0eacf1cac6ce3a0c8ff2b0d5af9ddf2101141f6c86c928a136c9b2d95
+          python3 apps/bookshelf/compat/verify-image.py "$IMAGE:$RELEASE-amd64" | tee bookshelf-compat-proof.json
+
+      - name: Publish verified immutable release
+        run: |
+          set -euo pipefail
+          docker push "$IMAGE:$RELEASE-amd64"
+          docker buildx imagetools create \
+            --metadata-file bookshelf-compat-publication.json \
+            --tag "$IMAGE:$RELEASE" "$IMAGE:$RELEASE-amd64"
+          AMD64=$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$RELEASE-amd64")
+          INDEX=$(python3 -c 'import json; print(json.load(open("bookshelf-compat-publication.json"))["containerimage.descriptor"]["digest"])')
+          {
+            echo "Production image: $IMAGE@$INDEX"
+            echo "AMD64 image: $AMD64"
+            echo '```json'
+            cat bookshelf-compat-proof.json
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"

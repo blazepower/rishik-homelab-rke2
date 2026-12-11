@@ -50,6 +50,20 @@ Bookshelf imports completed books into `/media/books`; Calibre-Web's staging
 bridge then discovers the imported EPUBs. Keep completed-download removal
 disabled for this client so book torrents remain available for seeding.
 
+The `compat` directory contains the qBittorrent 5.2 authentication patch for
+the exact deployed upstream source revision
+`f6f6f4be7ec052558fe804c68ecfcdb7da98ed45`. It accepts an authentication challenge
+during API detection, handles successful HTTP 204 logins, and retries expired
+sessions once while continuing to reject invalid credentials.
+`bookshelf-compat-build.yaml` runs the focused upstream-project tests on Linux
+and replaces only `Readarr.Core.dll` in the digest-pinned original image.
+Before publication, an exported-filesystem comparison verifies that every other
+file, including the bundled runtime and trust stores, is unchanged. The existing
+CA-overlay init containers and read-only mounts remain required.
+Published releases have unique tags; deploy only the reported immutable digest.
+The pinned public upstream source plus `compat/qbittorrent-auth.patch` provide
+the corresponding source for the replacement assembly under GPL-3.0.
+
 ## Configuration
 
 Environment variables are managed via ConfigMap:
