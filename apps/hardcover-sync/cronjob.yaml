@@ -28,7 +28,7 @@ spec:
             fsGroup: 65532
           containers:
             - name: hardcover-sync
-              image: ghcr.io/blazepower/hardcover-sync@sha256:830c81881ccba7611746bd5bf0437c9b2bd62744a10a7017c5a11ffc3d39e250
+              image: ghcr.io/blazepower/hardcover-sync@sha256:c4efc4aaf662de3eb80e7cc4f02ef9d2e2b4252f23a018def36948a7d06c5477
               imagePullPolicy: Always
               env:
                 - name: BOOKSHELF_URL
