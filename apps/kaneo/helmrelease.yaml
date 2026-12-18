@@ -35,7 +35,7 @@ spec:
       enabled: true
       image:
         repository: docker.io/library/postgres
-        tag: "16-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139"
+        tag: "16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93"
         pullPolicy: IfNotPresent
       auth:
         database: kaneo
