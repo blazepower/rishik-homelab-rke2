@@ -8,7 +8,7 @@ spec:
   chart:
     spec:
       chart: traefik
-      version: "42.4.1"
+      version: "43.4.0"
       sourceRef:
         kind: HelmRepository
         name: traefik
@@ -19,12 +19,13 @@ spec:
     remediation:
       retries: 3
   upgrade:
+    crds: CreateReplace
     remediation:
       retries: 3
   values:
     image:
-      digest: sha256:b6dce0b5902ca369f049d44a97f4932856472682764e2572f760694a9e61c968
-    versionOverride: v3.7.23
+      digest: sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09
+    versionOverride: v3.8.3
     priorityClassName: core-critical
     deployment:
       kind: Deployment
