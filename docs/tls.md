@@ -31,7 +31,7 @@ fingerprints; an unknown package intentionally blocks startup.
 Preparation evidence and subsequent isolated acceptance are in
 `.github/security/fleet-application-runtime-ca-hardening-report.json`.
 Run 40943923000 at `fc33b2d` passed all thirteen Calibre checks without skips,
-including the strict filesystem barriers and selected app-template 5.3.0.
+including the strict filesystem barriers and selected app-template 5.5.2.
 This is **not deployed or live-cleared**; the storage and serial activation
 gates still apply. Run
 `python .github/scripts/test-application-runtime-ca-hardening.py` on a Linux

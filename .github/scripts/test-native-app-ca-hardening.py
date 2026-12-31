@@ -158,7 +158,7 @@ class WiringTests(unittest.TestCase):
             app, container, suffix, store = binding(profile)
             doc = release(app)
             self.assertIs(doc["spec"]["suspend"], False)
-            self.assertEqual(doc["spec"]["chart"]["spec"]["version"], "5.3.0")
+            self.assertEqual(doc["spec"]["chart"]["spec"]["version"], "5.5.2")
             values = doc["spec"]["values"]
             controller = values["controllers"][app]
             self.assertNotIn("command", controller["containers"][container])
@@ -273,7 +273,7 @@ class WiringTests(unittest.TestCase):
             valuefile.write_text(yaml.safe_dump(hr["spec"]["values"]), encoding="utf-8")
             chart = run([
                 "helm", "template", app, "app-template", "--repo", "https://bjw-s-labs.github.io/helm-charts",
-                "--version", "5.3.0", "--namespace", "media", "--values", str(valuefile),
+                "--version", hr["spec"]["chart"]["spec"]["version"], "--namespace", "media", "--values", str(valuefile),
             ], text=True, timeout=180, env=helm_env)
             manifests = list(yaml.safe_load_all(chart.stdout))
             deployment = next(x for x in manifests if x and x["kind"] == "Deployment")
