@@ -96,6 +96,18 @@ class FluxBootstrapTests(unittest.TestCase):
         commands = [s.get("run", "") for s in workflow["jobs"]["yaml-lint"]["steps"]]
         self.assertIn("python3 .github/scripts/test-flux-bootstrap.py", commands)
 
+    def test_ci_validates_against_the_deployed_flux_bundle(self):
+        workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yaml").read_text())
+        self.assertIn(f"# Flux Version: {workflow['env']['FLUX_VERSION']}", COMPONENTS_TEXT.splitlines())
+        for job in ("kubernetes-validate", "dry-run-validate"):
+            steps = workflow["jobs"][job]["steps"]
+            download, = [s for s in steps if "crd-schemas.tar.gz" in s.get("run", "")]
+            self.assertIn("/download/${FLUX_VERSION}/crd-schemas.tar.gz", download["run"])
+            for step in steps:
+                if step.get("id") == "cache-flux-schemas":
+                    self.assertIn("${{ env.FLUX_VERSION }}", step["with"]["key"])
+                    self.assertNotIn("restore-keys", step["with"])
+
 
 if __name__ == "__main__":
     unittest.main()
