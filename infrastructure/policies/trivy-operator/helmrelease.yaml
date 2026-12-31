@@ -36,6 +36,8 @@ spec:
     trivy:
       # Use standalone mode (no external Trivy server)
       mode: Standalone
+      # Allow larger images to finish under the existing 500m CPU cap.
+      timeout: "8m0s"
       image:
         registry: mirror.gcr.io
         repository: aquasec/trivy
@@ -93,6 +95,8 @@ spec:
       # window without tying up both slots for an hour after each batch.
       scanJobsConcurrentLimit: 2
       scanJobTTL: 5m
+      # The Job clock starts before DB initialization and the scanner timeout.
+      scanJobTimeout: 10m
 
       # Only scan current workload revisions.
       vulnerabilityScannerScanOnlyCurrentRevisions: true

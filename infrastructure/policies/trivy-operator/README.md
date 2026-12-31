@@ -33,17 +33,22 @@ One-hour retention limited throughput to at most 48 Jobs per 24-hour report
 lifetime, before scan time or retries. `scanJobTTL: 5m` keeps a short diagnostic
 window without raising concurrency or changing the 24-hour report TTL.
 
-After rollout, existing Jobs keep their original TTL. Check turnover over
-multiple batches:
+The 10-minute Job deadline includes scheduling and database initialization.
+Trivy gets up to eight minutes once started, leaving two minutes of startup
+headroom. The five-minute retention window starts only after the Job finishes.
+
+Existing Jobs keep their original deadline and TTL. After rollout, check
+turnover over multiple batches:
 
 ```sh
-kubectl -n trivy-system get jobs -l vulnerabilityReport.scanner=Trivy -o custom-columns=NAME:.metadata.name,END:.status.completionTime,TTL:.spec.ttlSecondsAfterFinished
+kubectl -n trivy-system get jobs -l vulnerabilityReport.scanner=Trivy -o custom-columns=NAME:.metadata.name,END:.status.completionTime,DEADLINE:.spec.activeDeadlineSeconds,TTL:.spec.ttlSecondsAfterFinished
 kubectl get vulnerabilityreports -A -o name
 ```
 
-Expect 300 seconds for new Jobs and new batches as slots free while work is
-queued. Compare report owners, containers and artifact digests with current
-in-scope workloads; missing or unmatched reports are not zero findings.
+Expect a 600-second deadline and 300-second TTL for new Jobs, with new batches
+as slots free while work is queued. Compare report owners, containers and
+artifact digests with current in-scope workloads; missing or unmatched reports
+are not zero findings.
 
 ## Cache acceptance
 
