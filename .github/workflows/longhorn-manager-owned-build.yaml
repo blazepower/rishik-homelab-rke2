@@ -1,0 +1,89 @@
+name: Longhorn Manager SUSE package update
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the accepted amd64 image to GHCR from master
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      IMAGE: ghcr.io/blazepower/longhorn-manager-owned:${{ github.sha }}
+      RECIPE: apps/_shared/longhorn-manager-owned
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Build and compare against the exact vendor image
+        run: |
+          set -euo pipefail
+          base=$(sed -n 's/^FROM \(docker.io\/longhornio\/longhorn-manager:.*\)$/\1/p' "$RECIPE/Dockerfile")
+          docker pull --platform linux/amd64 "$base"
+          docker build --platform linux/amd64 --tag "$IMAGE" "$RECIPE"
+          run=(docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges)
+          for image in "$base" "$IMAGE"; do
+            "${run[@]}" --entrypoint rpm "$image" -qa --qf '%{NAME} %{VERSION}-%{RELEASE}.%{ARCH}\n' | sort > packages
+            "${run[@]}" --entrypoint sha256sum "$image" /usr/local/sbin/{longhorn-manager,launch-manager,nsmounter} > programs
+            if [[ "$image" == "$base" ]]; then
+              mv programs vendor-programs
+              grep -Ev '^(libexpat1|libldb2|samba-client-libs) ' packages > expected
+            fi
+          done
+          cmp vendor-programs programs
+          printf '%s\n' 'libexpat1 2.10.0-150700.3.24.1.x86_64' \
+            'libldb2 4.21.10+git.651.aaf57e9419-150700.3.37.3.x86_64' \
+            'samba-client-libs 4.21.10+git.651.aaf57e9419-150700.3.37.3.x86_64' >> expected
+          sort -o expected expected
+          diff -u expected packages
+          "${run[@]}" --entrypoint longhorn-manager "$IMAGE" --version | grep -Fx 'longhorn-manager version v1.12.1'
+          "${run[@]}" --entrypoint /bin/bash "$IMAGE" -ec '
+            for path in /sbin/mount.{cifs,nfs} /usr/lib64/{libwbclient.so.0,libldb.so.2,libexpat.so.1}; do
+              links=$(ldd "$path")
+              if grep -q "not found" <<< "$links"; then echo "$links"; exit 1; fi
+            done'
+      - name: Require a recognized SUSE inventory and no critical OS findings
+        run: |
+          set -euo pipefail
+          docker save "$IMAGE" -o "$RUNNER_TEMP/manager.tar"
+          docker run --rm -v "$RUNNER_TEMP/manager.tar:/manager.tar:ro" \
+            mirror.gcr.io/aquasec/trivy:0.76.2@sha256:6fa071ef8daa2e58b90cbf1710bedca91adbb3bf98693533226f442035b836a6 \
+            image --input /manager.tar --scanners vuln --pkg-types os --list-all-pkgs \
+            --skip-version-check --no-progress --format json > report.json
+          jq -e '.Metadata.OS.Family == "sles" and .Metadata.OS.Name == "15.7" and
+            ([.Results[].Packages[]?.Name] | contains(["libexpat1","libldb2","samba-client-libs"])) and
+            ([.Results[].Vulnerabilities[]? | select(.Severity == "CRITICAL" or
+            .VulnerabilityID == "SUSE-SU-2026:4619-1" or .VulnerabilityID == "SUSE-SU-2026:6029-1")] | length == 0)' report.json
+      - name: Preserve package, program and scanner evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: longhorn-manager-evidence
+          path: |
+            packages
+            programs
+            report.json
+          if-no-files-found: error
+      - name: Publish the tested image and verify the pulled digest
+        if: inputs.publish && github.ref == 'refs/heads/master'
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          trap 'docker logout ghcr.io' EXIT
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          id=$(docker image inspect --format '{{.Id}}' "$IMAGE")
+          docker push "$IMAGE"
+          ref=$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE")
+          [[ "$ref" =~ ^ghcr.io/blazepower/longhorn-manager-owned@sha256:[0-9a-f]{64}$ ]]
+          docker pull "$ref"
+          test "$id" = "$(docker image inspect --format '{{.Id}}' "$ref")"
+          echo "Accepted: $ref" >> "$GITHUB_STEP_SUMMARY"

@@ -266,6 +266,12 @@
       "enabled": false
     },
     {
+      "description": "Keep the Longhorn manager base and SUSE package overlay tied to the reviewed storage release",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["longhornio/longhorn-manager", "docker.io/longhornio/longhorn-manager", "ghcr.io/blazepower/longhorn-manager-owned"],
+      "enabled": false
+    },
+    {
       "description": "Owned supported-minor NPD artifacts require source, all-three-binary, native, OS and exact-chart acceptance before a separate immutable activation",
       "matchDatasources": ["docker"],
       "matchPackageNames": ["ghcr.io/blazepower/npd-owned"],
