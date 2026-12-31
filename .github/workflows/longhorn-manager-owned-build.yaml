@@ -35,18 +35,19 @@ jobs:
             "${run[@]}" --entrypoint sha256sum "$image" /usr/local/sbin/{longhorn-manager,launch-manager,nsmounter} > programs
             if [[ "$image" == "$base" ]]; then
               mv programs vendor-programs
-              grep -Ev '^(libexpat1|libldb2|samba-client-libs) ' packages > expected
+              grep -Ev '^(libexpat1|libldb2|samba-client-libs|libtalloc2) ' packages > expected
             fi
           done
           cmp vendor-programs programs
           printf '%s\n' 'libexpat1 2.10.0-150700.3.24.1.x86_64' \
+            'libtalloc2 2.6.0-150700.3.3.1.x86_64' \
             'libldb2 4.21.10+git.651.aaf57e9419-150700.3.37.3.x86_64' \
             'samba-client-libs 4.21.10+git.651.aaf57e9419-150700.3.37.3.x86_64' >> expected
           sort -o expected expected
           diff -u expected packages
           "${run[@]}" --entrypoint longhorn-manager "$IMAGE" --version | grep -Fx 'longhorn-manager version v1.12.1'
           "${run[@]}" --entrypoint /bin/bash "$IMAGE" -ec '
-            for path in /sbin/mount.{cifs,nfs} /usr/lib64/{libwbclient.so.0,libldb.so.2,libexpat.so.1}; do
+            for path in /sbin/mount.{cifs,nfs} /usr/lib64/{libwbclient.so.0,libldb.so.2,libexpat.so.1,libtalloc.so.2,libtevent.so.0}; do
               links=$(ldd "$path")
               if grep -q "not found" <<< "$links"; then echo "$links"; exit 1; fi
             done'
@@ -63,7 +64,7 @@ jobs:
             ([.Results[].Vulnerabilities[]? | select(.Severity == "CRITICAL" or
             .VulnerabilityID == "SUSE-SU-2026:4619-1" or .VulnerabilityID == "SUSE-SU-2026:6029-1")] | length == 0)' report.json
       - name: Preserve package, program and scanner evidence
-        if: always()
+        if: always() && hashFiles('packages', 'programs', 'report.json') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: longhorn-manager-evidence

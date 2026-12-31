@@ -1,9 +1,10 @@
 # Longhorn Manager SUSE package overlay
 
 This linux/amd64 image keeps the deployed v1.12.1 manager, mount helpers and
-volume engine versions. It updates only `libexpat1` (SUSE-SU-2026:4619-1)
-and the paired `libldb2` and `samba-client-libs` (SUSE-SU-2026:6029-1).
-The latter two were still flagged in the official v1.12.2 and v1.13.1 images.
+volume engine versions. It updates `libexpat1` (SUSE-SU-2026:4619-1),
+`libldb2` and `samba-client-libs` (SUSE-SU-2026:6029-1), plus `libtalloc2`
+for the required TALLOC_2.6.0 ABI. The Samba packages were still flagged in
+the official v1.12.2 and v1.13.1 images.
 
 Use the manual **Longhorn Manager SUSE package update** workflow. The build
 checks RPM hashes and SUSE signatures, tests the offline transaction, compares
