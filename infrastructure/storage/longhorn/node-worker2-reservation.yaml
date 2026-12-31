@@ -9,4 +9,4 @@ metadata:
 spec:
   disks:
     default-disk-d6378b23b69ae6a0:
-      storageReserved: 70726920437
+      storageReserved: 65849201787

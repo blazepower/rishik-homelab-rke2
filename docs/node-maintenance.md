@@ -134,11 +134,20 @@ Resolve every blocker before approval. In particular:
 ## Worker2 preservation capacity reservation
 
 `infrastructure/storage/longhorn/node-worker2-reservation.yaml` reserves
-70,726,920,437 bytes on worker2's existing Longhorn disk, or 29% of its current
-243,885,932,544-byte filesystem. This separately approved, worker2-only change
-provides scheduling room for second copies of the two protected historical
-volumes without changing global over-provisioning, the 15% minimum-free-space
-floor, replica anti-affinity, PDBs or strict last-copy drain protection.
+65,849,201,787 bytes on worker2's existing Longhorn disk (27% of its
+243,885,932,544-byte filesystem). After the December outage, 176,303,374,336
+bytes were scheduled, including four extra 1 GiB replicas. The previous 29%
+reservation capped scheduling at 173,159,012,107 bytes. Longhorn 1.12.1 skips
+replicas on an unschedulable disk during automatic salvage, even with physical
+space available. The new limit is 178,036,730,757 bytes. Global over-provisioning,
+the 15% minimum-free-space floor, replica anti-affinity, PDBs and strict
+last-copy drain protection are unchanged.
+
+Restoring schedulability can start salvage immediately. Before applying a
+capacity change, preserve and verify the stopped replicas, confirm the disk
+identity and free space, and check the exact replica and orphan inventory.
+Do not delete orphan directories to reclaim capacity. Verify two RW replicas
+on distinct workers after recovery; a healthy volume status alone is insufficient.
 
 The manifest manages only that disk's reservation. SSA `Merge` preserves
 Longhorn-managed fields; pruning is disabled so removing this capacity
