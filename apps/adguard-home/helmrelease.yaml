@@ -19,9 +19,46 @@ spec:
       retries: 3
     timeout: 10m
   upgrade:
+    # Three-way patching removes the old HTTP handlers when switching to exec.
+    serverSideApply: disabled
     remediation:
       retries: 3
     timeout: 10m
+  rollback:
+    serverSideApply: disabled
+  # Preserve the image's default arguments and keep setup off the pod network.
+  postRenderers:
+    - kustomize:
+        patches:
+          - target:
+              kind: Deployment
+              name: adguard-home
+            patch: |-
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: adguard-home
+              spec:
+                template:
+                  spec:
+                    containers:
+                      - name: adguard-home
+                        args:
+                          - --no-check-update
+                          - -c
+                          - /opt/adguardhome/conf/AdGuardHome.yaml
+                          - -w
+                          - /opt/adguardhome/work
+                          - --web-addr
+                          - 127.0.0.1:3000
+                        livenessProbe:
+                          httpGet: null
+                          exec:
+                            command: ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/"]
+                        readinessProbe:
+                          httpGet: null
+                          exec:
+                            command: ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/"]
   values:
     persistence:
       config:

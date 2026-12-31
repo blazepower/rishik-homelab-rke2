@@ -4,7 +4,6 @@ namespace: adguard-home
 resources:
   - namespace.yaml
   - helmrelease.yaml
-  - ingress.yaml
-  - ingress-adguard-home-tailscale.yaml
+  # Leave both Ingress manifests out of Flux until the owner secures the UI.
   - certificate.yaml
   - networkpolicy.yaml

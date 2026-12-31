@@ -26,7 +26,7 @@ AdGuard Home is a network-wide DNS ad-blocker and privacy protection service. It
 1. **Web UI Service** (`adguard-home-web`):
    - Port: 3000
    - Type: ClusterIP
-   - Used for accessing the AdGuard Home web interface
+   - Retained, but the web listener is bound to pod loopback only
 
 2. **DNS Service** (`adguard-home-dns`):
    - Port: 53 (TCP and UDP)
@@ -47,8 +47,14 @@ Both volumes have the `helm.sh/resource-policy: keep` annotation to preserve dat
 
 ### Access
 
-- **Local (via Traefik)**: https://adguard.homelab
-- **Remote (via Tailscale)**: https://adguard
+Use an authorized Kubernetes port-forward from a trusted workstation. Neither
+Traefik nor Tailscale publishes the unauthenticated setup wizard.
+
+```sh
+kubectl -n adguard-home port-forward --address 127.0.0.1 deployment/adguard-home 3000:3000
+```
+
+Open <http://127.0.0.1:3000/> and stop the forward with Ctrl+C when finished.
 
 ### Security
 
@@ -57,9 +63,8 @@ Both volumes have the `helm.sh/resource-policy: keep` annotation to preserve dat
   - NET_BIND_SERVICE capability to bind to privileged port
   
 - **Network Policy**:
-  - Allows Traefik ingress controller to reach web UI (port 3000)
-  - Allows internal namespace communication
-  - Allows DNS queries from all namespaces (port 53 TCP/UDP)
+  - Allows only DNS queries from all namespaces (port 53 TCP/UDP)
+  - No web access from other pods, including those in this namespace
 
 - **TLS**: 
   - Certificate managed by cert-manager
@@ -69,11 +74,18 @@ Both volumes have the `helm.sh/resource-policy: keep` annotation to preserve dat
 
 On first access to the web UI, AdGuard Home will run an initial setup wizard:
 
-1. Access https://adguard.homelab (or https://adguard via Tailscale)
-2. Configure admin username and password
-3. Choose DNS server listening interface (default: all interfaces)
-4. Configure upstream DNS servers (e.g., 8.8.8.8, 1.1.1.1)
-5. Complete setup and start using AdGuard Home
+1. Use the port-forward above. For the **admin web interface**, select
+   `127.0.0.1` and set port **3000**, not the suggested port 80. The forward
+   and local health checks depend on this address.
+2. Configure the administrator credentials in the wizard and complete setup.
+3. Confirm a fresh browser session requires login. Do not point clients at
+   the DNS Service until it answers queries.
+
+Setup does not automatically restore network access. Flux prunes both Ingresses;
+the Tailscale operator may remove the dedicated proxy and its identity. Before
+re-enabling either route, verify authenticated setup persists, then review the
+web bind address, probes, NetworkPolicy and Ingress resources together in Git.
+Recheck the Tailscale hostname and access rules if the proxy is recreated.
 
 ## Configuration
 
@@ -124,9 +136,8 @@ To use AdGuard Home as your DNS server:
 - Test DNS resolution: `nslookup google.com <service-ip>`
 
 ### Web UI not accessible
-- Check ingress: `kubectl get ingress -n adguard-home`
-- Verify certificate: `kubectl get certificate -n adguard-home`
-- Check Traefik logs for routing issues
+- Check the rollout: `kubectl -n adguard-home rollout status deployment/adguard-home`
+- Restart the port-forward if the pod was replaced. Ingress URLs are intentionally unavailable.
 
 ## References
 
