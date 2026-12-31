@@ -23,8 +23,8 @@ The YAML Lint job also runs application and Flux bootstrap regression tests.
 For a Flux bundle upgrade, update the exact release and controller-version
 expectations in `.github/scripts/test-flux-bootstrap.py` from the upstream
 release together with `gotk-components.yaml`; do not bypass the coordinated
-bundle checks. Flux v2.10.1 uses source/kustomize-controller v1.10.2,
-helm-controller v1.7.2, and notification-controller v1.10.1.
+bundle checks. Flux v2.10.2 uses source/kustomize-controller v1.10.3,
+helm-controller v1.7.3, and notification-controller v1.10.2.
 
 - `.github/workflows/ci.yaml` - GitHub Actions workflow definition
 - `.yamllint.yaml` - YAML linting configuration

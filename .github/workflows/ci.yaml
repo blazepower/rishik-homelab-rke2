@@ -31,7 +31,7 @@ permissions:
 env:
   KUBERNETES_VERSION: "1.29.0"
   KUSTOMIZE_VERSION: "5.4.2"
-  FLUX_VERSION: "v2.10.1"
+  FLUX_VERSION: "v2.10.2"
   # Schemas are fetched into local caches by .github/actions/setup-k8s-schemas
   # so kubeconform runs never hit raw.githubusercontent.com (429 rate limits)
   # or kubernetesjsonschema.dev (broken TLS cert) at validation time.
