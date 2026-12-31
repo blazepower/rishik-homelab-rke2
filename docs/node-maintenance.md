@@ -323,6 +323,15 @@ the temporary Certificate, then confirm garbage collection removed only its
 owner reference and preserved the original CA Secret UID. Do not use ordinary
 cascading deletion: it could delete the signing key.
 
+For this self-signed root, the issuer needs only `tls.crt` and `tls.key`.
+An extra `ca.crt` left by a temporary issuer is appended to the signing chain
+by cert-manager. A stale public root there can break leaf issuance even while
+the ClusterIssuer reports `Ready`. Compare only public certificate fingerprints
+against the approved CA. If the extra certificate is obsolete, remove only that
+field with UID and resource-version preconditions after a server-side dry run.
+Renew a single leaf with `cmctl renew`, verify its new revision and live TLS
+chain, then retry the other failed renewals. Never delete the CA Secret.
+
 ## Worker2 inotify capacity for native peer cleanup
 
 `node-config\maintenance\worker2-inotify.conf` is a **worker2-only** host
