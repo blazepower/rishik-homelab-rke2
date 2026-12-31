@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: disable-longhorn-share-manager
+  namespace: storage
+spec:
+  # Removing the preloader alone still lets Longhorn start Share Manager on demand.
+  hard:
+    count/sharemanagers.longhorn.io: "0"

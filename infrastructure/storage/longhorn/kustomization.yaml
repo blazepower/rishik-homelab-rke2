@@ -3,6 +3,7 @@ kind: Kustomization
 
 resources:
   - helmrepository-longhorn.yaml
+  - disable-share-manager.yaml
   - helmrelease-longhorn.yaml
   - ingress-longhorn.yaml
   - storageclass-longhorn-retain.yaml

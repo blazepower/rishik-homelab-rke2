@@ -62,6 +62,9 @@ spec:
                       - name: longhorn-manager
                         readinessProbe:
                           timeoutSeconds: 5
+                      # Shared claims use nfs-media. Do not run the vulnerable RWX preloader.
+                      - name: pre-pull-share-manager-image
+                        $patch: delete
                     affinity:
                       nodeAffinity:
                         requiredDuringSchedulingIgnoredDuringExecution:

@@ -26,5 +26,12 @@ engine to deploy this change. Verify both managers, the deployer, CSI pods,
 recurring Job templates, backups and replica modes after reconciliation.
 Old completed Jobs are historical records, not current templates.
 
+Longhorn Share Manager v1.12.1 also contains the affected `libexpat1`.
+Shared claims use `nfs-media`, not Longhorn RWX. The HelmRelease removes the
+idle preloader but keeps the required `--share-manager-image` argument.
+The `disable-longhorn-share-manager` quota in `storage` blocks on-demand
+ShareManager creation. Before using Longhorn RWX, deploy a verified fixed
+Share Manager image, then remove the quota through GitOps. Preloading is optional.
+
 Retire the overlay once a supported vendor release passes the same package
 checks and the separate Longhorn storage upgrade review.

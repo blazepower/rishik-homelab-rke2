@@ -72,10 +72,23 @@ class LonghornManagerResourceTests(unittest.TestCase):
         patches = RELEASE["spec"]["postRenderers"][0]["kustomize"]["patches"]
         manager = next(p for p in patches if p["target"]["name"] == "longhorn-manager")
         containers = yaml.safe_load(manager["patch"])["spec"]["template"]["spec"]["containers"]
-        self.assertEqual(containers, [{
+        self.assertIn({
             "name": "longhorn-manager",
             "readinessProbe": {"timeoutSeconds": 5},
-        }])
+        }, containers)
+
+    def test_unused_share_manager_is_neither_preloaded_nor_started_on_demand(self):
+        patches = RELEASE["spec"]["postRenderers"][0]["kustomize"]["patches"]
+        manager = next(p for p in patches if p["target"]["name"] == "longhorn-manager")
+        containers = yaml.safe_load(manager["patch"])["spec"]["template"]["spec"]["containers"]
+        self.assertIn({"name": "pre-pull-share-manager-image", "$patch": "delete"}, containers)
+        storage = ROOT / "infrastructure/storage/longhorn"
+        resources = yaml.safe_load((storage / "kustomization.yaml").read_text())["resources"]
+        self.assertIn("disable-share-manager.yaml", resources)
+        quota = yaml.safe_load((storage / "disable-share-manager.yaml").read_text())
+        self.assertEqual(quota["kind"], "ResourceQuota")
+        self.assertEqual(quota["metadata"]["namespace"], RELEASE["metadata"]["namespace"])
+        self.assertEqual(quota["spec"]["hard"], {"count/sharemanagers.longhorn.io": "0"})
 
     def test_ci_runs_manager_regression_tests(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text())
