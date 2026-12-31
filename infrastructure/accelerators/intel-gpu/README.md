@@ -89,6 +89,13 @@ The Intel GPU Device Plugin requires the following prerequisites to be installed
 
 These dependencies are managed automatically via FluxCD's `dependsOn` configuration.
 
+Keep the operator and GPU plugin on matching releases. When moving from
+0.37.1 to 0.37.3, the old webhook rejects tag-plus-digest references, so the
+operator must be Ready first. Prepare the plugin update before switching the
+operator: the old plugin looks for `/host/sys/class/drm` with the new mounts
+and can report Ready while advertising zero GPU slots. Do not restart Plex
+or schedule GPU workloads during this interval.
+
 ### Configuration
 
 The GPU device plugin is configured with:
@@ -134,9 +141,11 @@ resources:
 
 ### Verify GPU Resource is Available
 
-After the device plugin is running, verify that the GPU resource appears in node capacity:
+After the device plugin rolls out, verify **allocatable** as well as capacity.
+Both should be `4` on each GPU node; capacity alone can remain stale.
 
 ```bash
+kubectl get nodes -o 'custom-columns=NODE:.metadata.name,CAPACITY:.status.capacity.gpu\.intel\.com/i915,ALLOCATABLE:.status.allocatable.gpu\.intel\.com/i915'
 kubectl describe node <node-name> | grep -A5 "Capacity:"
 ```
 
