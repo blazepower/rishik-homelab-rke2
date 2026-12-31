@@ -13,7 +13,7 @@ spec:
   chart:
     spec:
       chart: intel-device-plugins-gpu
-      version: "0.37.1"
+      version: "0.37.3"
       sourceRef:
         kind: HelmRepository
         name: intel
@@ -27,6 +27,8 @@ spec:
     remediation:
       retries: 3
   values:
+    image:
+      tag: "0.37.3@sha256:020e26fc01a9f22431af8e51b97506767a32f7e50599057546611d8399a0b28b"
     sharedDevNum: 4
     nodeSelector:
       intel.gpu: "true"
