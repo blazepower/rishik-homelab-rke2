@@ -20,8 +20,8 @@ spec:
           restartPolicy: OnFailure
           containers:
             - name: handler
-              # Keep kubectl on the Kubernetes 1.34 API minor (see renovate.json).
-              image: docker.io/alpine/k8s:1.34.13@sha256:4011c68d73de6803987509ad1ab9520124a27e31484e3f0e45f95a74ecac7a45
+              # Keep kubectl on the Kubernetes 1.35 API minor (see renovate.json).
+              image: docker.io/alpine/k8s:1.35.12@sha256:557fa9e0d361fb4cc79188fbce28c0dfcdbc94de7d01e2634f263d20ce5850ab
               resources:
                 requests:
                   cpu: 10m

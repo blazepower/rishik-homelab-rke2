@@ -254,10 +254,10 @@
       "enabled": false
     },
     {
-      "description": "Keep maintenance kubectl on the Kubernetes 1.34 cluster minor; review this ceiling with each node minor upgrade",
+      "description": "Keep maintenance kubectl on the Kubernetes 1.35 cluster minor; review this ceiling with each node minor upgrade",
       "matchDatasources": ["docker"],
       "matchPackageNames": ["docker.io/alpine/k8s", "alpine/k8s"],
-      "allowedVersions": "/^1\\.34\\.\\d+$/"
+      "allowedVersions": "/^1\\.35\\.\\d+$/"
     },
     {
       "description": "Hold Longhorn chart automation until the dedicated storage recovery and upgrade gates are reviewed",
@@ -294,7 +294,7 @@
       "enabled": false
     },
     {
-      "description": "Keep Descheduler on 0.36.x while Kubernetes is 1.34; 0.37 tests only Kubernetes 1.35 through 1.37",
+      "description": "Keep Descheduler on 0.36.x pending eviction policy, PDB and worker capacity review on Kubernetes 1.35",
       "matchDatasources": ["helm"],
       "matchPackageNames": ["descheduler"],
       "allowedVersions": "/^0\\.36\\.\\d+$/"

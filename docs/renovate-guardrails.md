@@ -68,7 +68,7 @@ held `tag: 5.33.2`. Every reconcile therefore restored the broken image.
   Individual image updates in `gotk-components.yaml` are disabled; regenerate
   the complete bundle, including matching CRDs and RBAC, when reviewing a new
   stable Flux release. This does not disable other images or Helm updates.
-- **Maintenance kubectl stays on the cluster's current `1.34.x` minor.**
+- **Maintenance kubectl stays on the cluster's current `1.35.x` minor.**
   Patch and digest updates remain eligible. Review the `alpine/k8s` ceiling
   with each Kubernetes minor upgrade; Kubernetes only supports kubectl within
   one minor of the API server, so `1.37.x` is not safe against this cluster.
@@ -84,10 +84,9 @@ held `tag: 5.33.2`. Every reconcile therefore restored the broken image.
   engine versions, replica health and maintenance capacity. This hold does
   not disable other infrastructure charts or require replacing the accepted
   worn SSD.
-- **Descheduler remains on `0.36.x` with Kubernetes `1.34`.** The `0.37`
-  release tests the three newest Kubernetes minors (`1.35` through `1.37`),
-  excluding this API server. Reassess this ceiling, eviction policy, PDBs
-  and maintenance capacity during node-minor upgrade planning.
+- **Descheduler remains on `0.36.x`.** The `0.37` release now covers the
+  `1.35` API server, but its eviction policy, PDBs and worker capacity still
+  need review before changing this ceiling.
 - **Calibre-Web image updates retain digests**, including the library-bootstrap
   init container. The existing bootstrap test still requires its image to match
   the application image exactly.
