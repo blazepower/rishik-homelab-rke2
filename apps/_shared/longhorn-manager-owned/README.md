@@ -13,7 +13,11 @@ checks dynamic linking and scans the resulting image with Trivy. If SUSE
 rotates its public 15 SP7 BCI catalog, review and update the pinned URLs,
 checksums and expected versions together. Do not disable signature checks.
 
-Publication is opt-in on master. Before activation, verify the published
+Publication is opt-in on master. The Longhorn HelmRelease pins the accepted
+digest in its Kustomize image transform and both guarded `--manager-image`
+patches. Update all three together. Keep `postRenderStrategy: combined` so
+the upgrade and uninstall hooks receive the same image as the workloads.
+Before activation, verify the published
 digest is pullable without credentials, compare its scan with the workflow
 evidence and check the rendered chart, including hooks and both
 `--manager-image` arguments. Chart 1.12.1 prefers `docker.io` over the

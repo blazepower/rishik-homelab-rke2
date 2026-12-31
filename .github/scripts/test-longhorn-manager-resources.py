@@ -27,6 +27,32 @@ class LonghornManagerResourceTests(unittest.TestCase):
         })
         self.assertNotIn("defaultEngineImage", VALUES["defaultSettings"])
 
+    def test_manager_hooks_csi_and_recurring_jobs_share_one_immutable_image(self):
+        spec = RELEASE["spec"]
+        self.assertEqual(spec["postRenderStrategy"], "combined")
+        renderer = spec["postRenderers"][0]["kustomize"]
+        image, = renderer["images"]
+        self.assertEqual(image["name"], "docker.io/longhornio/longhorn-manager")
+        self.assertEqual(image["newName"], "ghcr.io/blazepower/longhorn-manager-owned")
+        self.assertRegex(image["digest"], r"^sha256:[a-f0-9]{64}$")
+        ref = image["newName"] + "@" + image["digest"]
+        targets = set()
+        for patch in renderer["patches"]:
+            ops = yaml.safe_load(patch["patch"])
+            if not isinstance(ops, list):
+                continue
+            target = patch["target"]["name"]
+            index = {"longhorn-manager": 14, "longhorn-driver-deployer": 4}[target]
+            path = "/spec/template/spec/containers/0/command/"
+            self.assertEqual(ops, [
+                {"op": "test", "path": path + str(index - 1), "value": "--manager-image"},
+                {"op": "test", "path": path + str(index),
+                 "value": image["name"] + ":v" + spec["chart"]["spec"]["version"]},
+                {"op": "replace", "path": path + str(index), "value": ref},
+            ])
+            targets.add(target)
+        self.assertEqual(targets, {"longhorn-manager", "longhorn-driver-deployer"})
+
     def test_replica_and_control_plane_protections_are_preserved(self):
         self.assertEqual(VALUES["persistence"]["defaultClassReplicaCount"], 2)
         self.assertIs(VALUES["defaultSettings"]["replicaSoftAntiAffinity"], False)

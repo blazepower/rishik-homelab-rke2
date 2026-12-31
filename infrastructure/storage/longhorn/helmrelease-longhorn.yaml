@@ -34,10 +34,17 @@ spec:
   uninstall:
     keepHistory: false
     timeout: 10m
-  # The cordoned control plane has no usable instance manager for recurring jobs.
+  # Chart 1.12.1 overrides the per-image registry with docker.io. Include hooks
+  # and update both --manager-image flags used to create CSI and recurring Jobs.
+  postRenderStrategy: combined
   postRenderers:
     - kustomize:
+        images:
+          - name: docker.io/longhornio/longhorn-manager
+            newName: ghcr.io/blazepower/longhorn-manager-owned
+            digest: sha256:a0c8dd1aad9a14cb21633bcaefebc985cc88f4f50389e83415981ae69353fc82
         patches:
+          # The cordoned control plane has no usable instance manager for recurring jobs.
           - target:
               group: apps
               version: v1
@@ -62,6 +69,36 @@ spec:
                             - matchExpressions:
                                 - key: node-role.kubernetes.io/control-plane
                                   operator: DoesNotExist
+          - target:
+              group: apps
+              version: v1
+              kind: DaemonSet
+              name: longhorn-manager
+            patch: |
+              - op: test
+                path: /spec/template/spec/containers/0/command/13
+                value: --manager-image
+              - op: test
+                path: /spec/template/spec/containers/0/command/14
+                value: docker.io/longhornio/longhorn-manager:v1.12.1
+              - op: replace
+                path: /spec/template/spec/containers/0/command/14
+                value: ghcr.io/blazepower/longhorn-manager-owned@sha256:a0c8dd1aad9a14cb21633bcaefebc985cc88f4f50389e83415981ae69353fc82
+          - target:
+              group: apps
+              version: v1
+              kind: Deployment
+              name: longhorn-driver-deployer
+            patch: |
+              - op: test
+                path: /spec/template/spec/containers/0/command/3
+                value: --manager-image
+              - op: test
+                path: /spec/template/spec/containers/0/command/4
+                value: docker.io/longhornio/longhorn-manager:v1.12.1
+              - op: replace
+                path: /spec/template/spec/containers/0/command/4
+                value: ghcr.io/blazepower/longhorn-manager-owned@sha256:a0c8dd1aad9a14cb21633bcaefebc985cc88f4f50389e83415981ae69353fc82
   values:
     persistence:
       createStorageClass: true
