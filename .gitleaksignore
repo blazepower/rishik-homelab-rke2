@@ -7,3 +7,5 @@
 # Controller bootstrap's incomplete 35-byte PEM test and public kubectl checksum.
 2d7204159180918c1a652fd0d4ab3190bb0acaa2:.github/scripts/test-controller-maintenance-bootstrap.py:private-key:147
 2d7204159180918c1a652fd0d4ab3190bb0acaa2:.github/scripts/controller-maintenance.py:generic-api-key:29
+# Synthetic password in QBittorrentProxyV2Fixture.SetUp with a mocked HTTP client.
+8d540936e613fdfe3b28ff033ae8d44ea2874197:apps/bookshelf/compat/qbittorrent-auth.patch:generic-password:32
