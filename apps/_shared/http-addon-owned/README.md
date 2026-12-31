@@ -1,8 +1,8 @@
 # Owned HTTP add-on security derivative
 
 These are not official KEDA releases. The exact stable 0.16.0 application source
-is unchanged; the locked patch changes only `go.mod` and `go.sum`. Go 1.27.4,
-KEDA 2.21.1, x/net 0.62.0 and their required module closure replace the older
+is unchanged; the locked patch changes only `go.mod` and `go.sum`. Go 1.27.5,
+KEDA 2.21.2, x/net 0.65.0 and their required module closure replace the older
 compiler/dependencies embedded in all three current vendor images. The closure
 also updates client-go/controller-runtime and removes the old Knative dependency;
 this is not a compiler-only rebuild or a chart/core-operator-only fix.
@@ -22,7 +22,7 @@ function or package-only matches. Module-only IDs and DB timestamps are retained
 not waived or described as universal clearance. Upstream short tests run without
 production configuration; module licenses, the patch and all scan streams ship
 under `/usr/share/http-addon-owned`.
-Six public checksum false positives in the generated patch have exact
+Public checksum false positives in the generated patch have exact
 match-only gitleaks exceptions, with an unrelated-credential detection control.
 
 GitHub-hosted CI creates two disposable, explicitly scoped Kubernetes 1.35

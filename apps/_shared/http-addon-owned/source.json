@@ -2,17 +2,17 @@
   "repository": "https://github.com/kedacore/http-add-on.git",
   "revision": "5355d0a17578be9a7566a89f495af093eea6b584",
   "version": "v0.16.0",
-  "compiler": "go1.27.4",
+  "compiler": "go1.27.5",
   "govulncheck": "v1.9.0",
-  "builder": "docker.io/library/golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea",
-  "patch_sha256": "d9b705a93ea68d2c7061cb73d94a0beac4a9ad973a93c02cb719073e361f7f69",
+  "builder": "docker.io/library/golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e",
+  "patch_sha256": "b8023bc9ba21ca3b4b4ce0ef14e7cdd3d99f9e97c23db56931bd7c11798b4052",
   "module_sha256": {
-    "go.mod": "16904a6560f4897ece11e82c76bf95e9975a0ba41f97a842d107051677a7c78b",
-    "go.sum": "16ea6de68922543a5647e9d1136b6e655f42f43d85da39d8d27dcf8a4b7b6d3d"
+    "go.mod": "9c7a7c6a3a8b61796e7fba7a9001971dc8210ac16e6d7f60bcf53c7e55936a0d",
+    "go.sum": "302dffdb06d6338a20ce789f660134b8de26ae4e1bf82d6e199e88f3382d36d1"
   },
   "required_modules": {
-    "github.com/kedacore/keda/v2": "v2.21.1",
-    "golang.org/x/net": "v0.62.0",
+    "github.com/kedacore/keda/v2": "v2.21.2",
+    "golang.org/x/net": "v0.65.0",
     "k8s.io/client-go": "v0.36.6",
     "sigs.k8s.io/controller-runtime": "v0.24.1"
   },
