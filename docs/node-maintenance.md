@@ -134,15 +134,23 @@ Resolve every blocker before approval. In particular:
 ## Worker2 preservation capacity reservation
 
 `infrastructure/storage/longhorn/node-worker2-reservation.yaml` reserves
-65,849,201,787 bytes on worker2's existing Longhorn disk (27% of its
-243,885,932,544-byte filesystem). After the December outage, 176,303,374,336
-bytes were scheduled, including four extra 1 GiB replicas. The previous 29%
-reservation capped scheduling at 173,159,012,107 bytes. Longhorn 1.12.1 skips
-replicas on an unschedulable disk during automatic salvage, even with physical
-space available. The new limit is 178,036,730,757 bytes. Global over-provisioning,
-the 15% minimum-free-space floor, replica anti-affinity, PDBs and strict
-last-copy drain protection are unchanged.
+60,971,483,136 bytes on worker2's existing Longhorn disk (25% of its
+243,885,932,544-byte filesystem). At 100% over-provisioning the scheduling
+limit is 182,914,449,408 bytes. During December recovery, 177,377,116,160
+bytes were scheduled, including a failed 5 GiB `stash-config` replica alongside
+its replacement. At that load, 27% left 0.61 GiB and 26% would leave 2.89 GiB.
+The 25% reservation leaves 5.16 GiB, enough for another 5 GiB replacement
+on worker2 without assuming cleanup. It does not free disk space.
 
+Worker1 had 3.65 GiB of scheduling headroom, limiting new two-copy claims.
+Neither worker could schedule an extra 30 GiB copy of the largest volume
+while its old copy was still counted. Before provisioning or rebuilding,
+check both disks' scheduled bytes and actual filesystem availability (`df`
+on `/var/lib/longhorn` excludes ext4 reserved blocks). Allow for snapshot
+growth and other root filesystem users above the unchanged 15% free-space
+floor. Replica anti-affinity, PDBs and strict last-copy protection still apply.
+
+Longhorn 1.12.1 skips replicas on unschedulable disks during automatic salvage.
 Restoring schedulability can start salvage immediately. Before applying a
 capacity change, preserve and verify the stopped replicas, confirm the disk
 identity and free space, and check the exact replica and orphan inventory.
