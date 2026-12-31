@@ -11,7 +11,7 @@ spec:
   chart:
     spec:
       chart: intel-device-plugins-operator
-      version: "0.37.1"
+      version: "0.37.3"
       sourceRef:
         kind: HelmRepository
         name: intel
@@ -26,3 +26,7 @@ spec:
     crds: CreateReplace
     remediation:
       retries: 3
+  values:
+    manager:
+      image:
+        tag: "0.37.3@sha256:101d61aa9573a451c4fb1274a4032f20eae95022f7a880ebaf947d7204d98f53"
