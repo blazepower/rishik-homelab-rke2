@@ -59,10 +59,10 @@ proves the mounted configuration allows an offline, non-root, network-isolated
 fixture scan while the same lock is held. `--render-only` checks chart wiring
 without claiming native acceptance. No cluster scan or private data is used.
 
-Scanner 0.76.2 includes the upstream base-image, x/net and go-jose security fixes;
-that is not universal vulnerability clearance.
+Chart 0.39.0 pairs operator 0.37.0 with scanner 0.77.0. Keep the scanner
+digest aligned with the Longhorn manager build's offline image check.
 
 References:
 
 - [Upstream cache-lock guidance](https://trivy.dev/docs/v0.76/guide/references/troubleshooting/#cache-lock-errors)
-- [Scanner 0.76.2 release](https://github.com/aquasecurity/trivy/releases/tag/v0.76.2)
+- [Scanner 0.77.0 release](https://github.com/aquasecurity/trivy/releases/tag/v0.77.0)

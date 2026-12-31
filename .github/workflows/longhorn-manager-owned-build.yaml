@@ -56,7 +56,7 @@ jobs:
           set -euo pipefail
           docker save "$IMAGE" -o "$RUNNER_TEMP/manager.tar"
           docker run --rm -v "$RUNNER_TEMP/manager.tar:/manager.tar:ro" \
-            mirror.gcr.io/aquasec/trivy:0.76.2@sha256:6fa071ef8daa2e58b90cbf1710bedca91adbb3bf98693533226f442035b836a6 \
+            mirror.gcr.io/aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
             image --input /manager.tar --scanners vuln --pkg-types os --list-all-pkgs \
             --skip-version-check --no-progress --format json > report.json
           jq -e '.Metadata.OS.Family == "sles" and .Metadata.OS.Name == "15.7" and

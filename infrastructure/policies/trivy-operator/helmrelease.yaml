@@ -9,7 +9,7 @@ spec:
   chart:
     spec:
       chart: trivy-operator
-      version: "0.38.1"
+      version: "0.39.0"
       sourceRef:
         kind: HelmRepository
         name: aquasecurity
@@ -25,6 +25,8 @@ spec:
       retries: 3
     timeout: 10m
   values:
+    image:
+      tag: "0.37.0@sha256:4dfe61ed257069e865b695f4bf9b7a03c858507aa14a281358902c7716048a46"
     podAnnotations:
       checksum/scan-cache: "d9d3e74be3faf292c3be3ef1a36ab035051d0fb0b1d02827b67bc637fc86a3e6"
 
@@ -41,7 +43,7 @@ spec:
       image:
         registry: mirror.gcr.io
         repository: aquasec/trivy
-        tag: "0.76.2@sha256:6fa071ef8daa2e58b90cbf1710bedca91adbb3bf98693533226f442035b836a6"
+        tag: "0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
 
       # Severity threshold for reporting
       severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
