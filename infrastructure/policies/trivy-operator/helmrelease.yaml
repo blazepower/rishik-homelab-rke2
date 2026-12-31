@@ -89,12 +89,12 @@ spec:
       infraAssessmentScannerEnabled: false  # Save resources
       clusterComplianceEnabled: false  # Save resources
 
-      # Scan existing workloads on startup
-      # Retained completed Jobs also consume this limit in operator 0.36.1.
+      # Operator 0.36.1 counts finished Jobs too. Keep a short diagnostic
+      # window without tying up both slots for an hour after each batch.
       scanJobsConcurrentLimit: 2
-      scanJobTTL: 1h
+      scanJobTTL: 5m
 
-      # How often to rescan
+      # Only scan current workload revisions.
       vulnerabilityScannerScanOnlyCurrentRevisions: true
 
     # Metrics for Prometheus

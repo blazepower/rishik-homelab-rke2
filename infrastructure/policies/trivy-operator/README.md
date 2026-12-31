@@ -20,13 +20,32 @@ recomputes that checksum from the actual rendered settings; update it alongside
 those settings. Merely updating the ConfigMaps does not activate the mounts in an
 already-running operator.
 
-Keep the two-Job limit, one-hour diagnostic retention, worker2 placement and
-per-container resource bounds. Memory cache discards per-process analysis after
-the scan; subsequent scans repeat that analysis. The Job limit is not a scanner
+Keep the two-Job limit, worker2 placement and per-container resource bounds.
+Memory cache discards per-process analysis after the scan; subsequent scans
+repeat that analysis. The Job limit is not a scanner
 process limit: a multi-container workload starts multiple bounded processes.
-Also, operator 0.36.1 counts retained completed Jobs against its concurrency
-limit, so fresh coverage can still lag. Missing or unmatched reports are not zero
-findings.
+
+## Job turnover and report coverage
+
+Operator 0.36.1 [counts all matching Jobs](https://github.com/aquasecurity/trivy-operator/blob/v0.36.1/pkg/operator/jobs/limit_checker.go),
+even after completion. With a Job TTL set, it [leaves cleanup to Kubernetes](https://github.com/aquasecurity/trivy-operator/blob/v0.36.1/pkg/vulnerabilityreport/controller/scanjob.go).
+One-hour retention limited throughput to at most 48 Jobs per 24-hour report
+lifetime, before scan time or retries. `scanJobTTL: 5m` keeps a short diagnostic
+window without raising concurrency or changing the 24-hour report TTL.
+
+After rollout, existing Jobs keep their original TTL. Check turnover over
+multiple batches:
+
+```sh
+kubectl -n trivy-system get jobs -l vulnerabilityReport.scanner=Trivy -o custom-columns=NAME:.metadata.name,END:.status.completionTime,TTL:.spec.ttlSecondsAfterFinished
+kubectl get vulnerabilityreports -A -o name
+```
+
+Expect 300 seconds for new Jobs and new batches as slots free while work is
+queued. Compare report owners, containers and artifact digests with current
+in-scope workloads; missing or unmatched reports are not zero findings.
+
+## Cache acceptance
 
 `python3 -B .github/scripts/test-trivy-scan-cache.py` renders the exact pinned
 chart and uses its actual scanner image, volume wiring and rollout checksum. On a Linux Docker
