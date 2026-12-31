@@ -83,7 +83,7 @@ postgresql:
   enabled: true
   image:
     repository: docker.io/library/postgres
-    tag: "18-alpine@sha256:123b17998ccaf47e53b502e8c6a1e79afd8f579c6f3eec83c563da026f957395"
+    tag: "18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5"
     pullPolicy: IfNotPresent
   auth:
     database: paperless
