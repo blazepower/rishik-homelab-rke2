@@ -38,13 +38,13 @@
     "node": "docker.io/kindest/node:v1.35.0@sha256:986401fce0e567a9860075ba9df8c8459bd99a35f79024d8a682773fb40f0753",
     "backend": "docker.io/hashicorp/http-echo:1.0.0@sha256:2c213d6c05a0f68adfe9c7fe1a78a314e5c4fee783e2ee8592d49f10d0c4513f",
     "core_image_tags": {
-      "keda": "2.21.1@sha256:3cf67fd9662888224a2b60e1d6629eb4dc11821aa621a920132aa664d595a8f4",
-      "metricsApiServer": "2.21.1@sha256:24df19f4bf5e8368c79dddf74011971ef9fd566180cdbe93f92ed628584146f2",
-      "webhooks": "2.21.1@sha256:afbaf9407657824b9a9697a59a4647f9c6fabe14951cc265f7419c0ba39168fd"
+      "keda": "2.21.2@sha256:23a924c8e5af169e337d6dd2615428b568e7512aeafb09cf292805ddd623a9f0",
+      "metricsApiServer": "2.21.2@sha256:312450410c89ef0e0aa0d3f93457f6ffa474d34931da2050d45e4ff63fe7c3ca",
+      "webhooks": "2.21.2@sha256:6cdf87de6a64d0822bc575d6a630d77256ebc5ec64a8e4de3b3d021192ab8804"
     },
     "core_chart": {
-      "url": "https://kedacore.github.io/charts/keda-2.21.1.tgz",
-      "sha256": "76b45621e48e18c9872cdc0c46295e4cbac1236fd379d06bca38ef91d8fb883e"
+      "url": "https://kedacore.github.io/charts/keda-2.21.2.tgz",
+      "sha256": "29e054e2e65804f60c2dc988c0f0f3963217f36785051d558ef7933b806cb622"
     },
     "addon_chart": {
       "url": "https://kedacore.github.io/charts/keda-add-ons-http-0.16.0.tgz",
