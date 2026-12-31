@@ -47,7 +47,8 @@ class FixtureAllowlistTests(unittest.TestCase):
         patch = CONFIG.parent / "apps/_shared/http-addon-owned/security.patch"
         text = patch.read_text()
         self.assertEqual(self.scan(text), [])
-        text += '\nclient_secret = "' + uuid.uuid4().hex + '-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"\n'
+        # Gitleaks 8.30 ignores the literal alphabet as an example credential.
+        text += f'\nclient_secret = "{uuid.uuid4().hex}-{uuid.uuid4().hex}"\n'
         self.assertTrue(any(x["RuleID"] == "generic-api-key" for x in self.scan(text)))
 
 

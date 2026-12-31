@@ -117,6 +117,13 @@ regexes = [
   '''^ibO8IP6RMp6JImv47JIW6ZUcZky98zLnzaGIsD6yQWM=$''',
   '''^Yk7MDGJBGaxJVDcLYpT6rmWCoetjwijwQ8Y2zECJipY=$''',
   '''^NPxFutNkKNa8UfLd2CMlEuhIPMQgDQ6DXNKG9sHbJU8=$''',
+  # Additional sums matched by 8.30.1, verified against sum.golang.org.
+  '''^peZ/1z27fi9hUOFCAZaHyrpWG5lwe0RJEEEeH0ThlIs=$''',
+  '''^LkxGIHlj06urNrS5Gpgj2iFRRgja\+0tUV0\+ejZ6j/T8=$''',
+  '''^p10fGlkDY09eWKOTeUSioxwLukJnm\+KuDZdrW71y40g=$''',
+  '''^qny9k7skmjn68mIS16PfyPLkOg1eaqjWvA3i\+X83zsk=$''',
+  '''^3rpdtvtevl\+\+F7XJ9lnSsNje6\+032Lc9bUQRoMWFyDk=$''',
+  '''^XYM5fEI\+Vs6QZ8G\+pcl95dXrLpNXVJ7Yhzfao/T\+qK0=$''',
   # Allow references to secrets (not the secrets themselves)
   '''existingSecret:''',
   '''secretKeyRef:''',
