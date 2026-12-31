@@ -44,8 +44,8 @@ candidate is not a production promotion; do not pin its digest as a shortcut.
 Preserve those production manifests in the registry while deployments or
 rollback revisions reference them.
 
-Hardcover uses Go 1.27.4 and requires Debian Bookworm
-`ca-certificates` at least `20250419~deb12u2` and replace the distroless
+The Hardcover builder pins Go 1.27.5 and requires Debian Bookworm
+`ca-certificates` at least `20250419~deb12u2`. It replaces the distroless
 filesystem's entire certificate and hashed-trust directories, not just its
 bundle. Cooklang and Cook Desktop have been retired, including their build
 workflows. Shared recipes and the archived desktop configuration PVC are retained.

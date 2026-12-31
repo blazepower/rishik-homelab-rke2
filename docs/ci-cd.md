@@ -25,6 +25,8 @@ expectations in `.github/scripts/test-flux-bootstrap.py` from the upstream
 release together with `gotk-components.yaml`; do not bypass the coordinated
 bundle checks. Flux v2.10.2 uses source/kustomize-controller v1.10.3,
 helm-controller v1.7.3, and notification-controller v1.10.2.
+Update the Linux amd64 CLI archive checksum with `FLUX_VERSION`. Kubernetes
+schemas track the cluster's 1.35 minor, not the newest upstream minor.
 
 - `.github/workflows/ci.yaml` - GitHub Actions workflow definition
 - `.yamllint.yaml` - YAML linting configuration

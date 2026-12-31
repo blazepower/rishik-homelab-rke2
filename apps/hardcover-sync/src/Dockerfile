@@ -1,5 +1,5 @@
 # Multi-stage build for Hardcover Sync
-FROM golang:1.27.4-bookworm AS build
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS build
 
 # Install build dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \

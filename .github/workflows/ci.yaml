@@ -29,13 +29,13 @@ permissions:
   contents: read
 
 env:
-  KUBERNETES_VERSION: "1.29.0"
-  KUSTOMIZE_VERSION: "5.4.2"
+  KUBERNETES_VERSION: "1.35.0"
+  KUSTOMIZE_VERSION: "5.8.3"
   FLUX_VERSION: "v2.10.2"
   # Schemas are fetched into local caches by .github/actions/setup-k8s-schemas
   # so kubeconform runs never hit raw.githubusercontent.com (429 rate limits)
   # or kubernetesjsonschema.dev (broken TLS cert) at validation time.
-  KUBERNETES_SCHEMA_LOCATION: "/tmp/k8s-schemas/v1.29.0-standalone-strict/{{.ResourceKind}}{{.KindSuffix}}.json"
+  KUBERNETES_SCHEMA_LOCATION: "/tmp/k8s-schemas/v1.35.0-standalone-strict/{{.ResourceKind}}{{.KindSuffix}}.json"
   KUBERNETES_SCHEMA_LOCATION_FALLBACK: "/tmp/k8s-schemas/master-standalone-strict/{{.ResourceKind}}{{.KindSuffix}}.json"
   CRDS_CATALOG_SCHEMA_LOCATION: "/tmp/crds-catalog/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json"
 
@@ -114,7 +114,7 @@ jobs:
 
       - name: Install pinned Crane with patched Go
         env:
-          GOTOOLCHAIN: go1.27.3
+          GOTOOLCHAIN: go1.27.5
         run: |
           go install github.com/google/go-containerregistry/cmd/crane@v0.22.1
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
@@ -137,7 +137,7 @@ jobs:
 
       - name: Install pinned Crane with patched Go
         env:
-          GOTOOLCHAIN: go1.27.3
+          GOTOOLCHAIN: go1.27.5
         run: |
           go install github.com/google/go-containerregistry/cmd/crane@v0.22.1
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
@@ -285,12 +285,14 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: /usr/local/bin/kubeconform
-          key: kubeconform-0.6.4-${{ runner.os }}
+          key: kubeconform-0.8.0-${{ runner.os }}
 
       - name: Install kubeconform
         if: steps.cache-kubeconform.outputs.cache-hit != 'true'
         run: |
-          curl -sL https://github.com/yannh/kubeconform/releases/download/v0.6.4/kubeconform-linux-amd64.tar.gz | tar xz
+          curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz -o kubeconform.tar.gz
+          echo '9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883  kubeconform.tar.gz' | sha256sum --check
+          tar xzf kubeconform.tar.gz kubeconform
           sudo mv kubeconform /usr/local/bin/
 
       - name: Cache Flux CRD schemas
@@ -359,7 +361,9 @@ jobs:
 
       - name: Install kustomize
         run: |
-          curl -sL https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv${{ env.KUSTOMIZE_VERSION }}/kustomize_v${{ env.KUSTOMIZE_VERSION }}_linux_amd64.tar.gz | tar xz
+          curl -fsSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv${KUSTOMIZE_VERSION}/kustomize_v${KUSTOMIZE_VERSION}_linux_amd64.tar.gz" -o kustomize.tar.gz
+          echo 'cb9e31198d3f63b44848bd0afc4c8efc56e6cfef9c93a4a39a211940e6decd61  kustomize.tar.gz' | sha256sum --check
+          tar xzf kustomize.tar.gz kustomize
           sudo mv kustomize /usr/local/bin/
 
       - name: Build apps kustomization
@@ -380,12 +384,16 @@ jobs:
 
       - name: Install kustomize
         run: |
-          curl -sL https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv${{ env.KUSTOMIZE_VERSION }}/kustomize_v${{ env.KUSTOMIZE_VERSION }}_linux_amd64.tar.gz | tar xz
+          curl -fsSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv${KUSTOMIZE_VERSION}/kustomize_v${KUSTOMIZE_VERSION}_linux_amd64.tar.gz" -o kustomize.tar.gz
+          echo 'cb9e31198d3f63b44848bd0afc4c8efc56e6cfef9c93a4a39a211940e6decd61  kustomize.tar.gz' | sha256sum --check
+          tar xzf kustomize.tar.gz kustomize
           sudo mv kustomize /usr/local/bin/
 
       - name: Install kubeconform
         run: |
-          curl -sL https://github.com/yannh/kubeconform/releases/download/v0.6.4/kubeconform-linux-amd64.tar.gz | tar xz
+          curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz -o kubeconform.tar.gz
+          echo '9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883  kubeconform.tar.gz' | sha256sum --check
+          tar xzf kubeconform.tar.gz kubeconform
           sudo mv kubeconform /usr/local/bin/
 
       - name: Download Flux CRD schemas
@@ -527,12 +535,14 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: /usr/local/bin/gitleaks
-          key: gitleaks-8.18.4-${{ runner.os }}
+          key: gitleaks-8.30.1-${{ runner.os }}
 
       - name: Install gitleaks
         if: steps.cache-gitleaks.outputs.cache-hit != 'true'
         run: |
-          curl -sL https://github.com/gitleaks/gitleaks/releases/download/v8.18.4/gitleaks_8.18.4_linux_x64.tar.gz | tar xz
+          curl -fsSL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o gitleaks.tar.gz
+          echo '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz' | sha256sum --check
+          tar xzf gitleaks.tar.gz gitleaks
           sudo mv gitleaks /usr/local/bin/
 
       - name: Test exact synthetic fixture exceptions
@@ -553,12 +563,14 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: /usr/local/bin/kubesec
-          key: kubesec-2.14.1-${{ runner.os }}
+          key: kubesec-2.15.0-${{ runner.os }}
 
       - name: Install kubesec
         if: steps.cache-kubesec.outputs.cache-hit != 'true'
         run: |
-          curl -sL -o kubesec https://github.com/controlplaneio/kubesec/releases/download/v2.14.1/kubesec_linux_amd64
+          curl -fsSL https://github.com/controlplaneio/kubesec/releases/download/v2.15.0/kubesec_linux_amd64.tar.gz -o kubesec.tar.gz
+          echo '69a03d83c53112499971755de4741d149d9ed0ab5cdea4682efb5cf95c6ef8e7  kubesec.tar.gz' | sha256sum --check
+          tar xzf kubesec.tar.gz kubesec
           chmod +x kubesec
           sudo mv kubesec /usr/local/bin/
 
@@ -645,7 +657,10 @@ jobs:
 
       - name: Install Flux CLI
         run: |
-          curl -s https://fluxcd.io/install.sh | sudo bash
+          curl -fsSL "https://github.com/fluxcd/flux2/releases/download/${FLUX_VERSION}/flux_${FLUX_VERSION#v}_linux_amd64.tar.gz" -o flux.tar.gz
+          echo 'bb8d4e122bbd22224ecbbd519e0ef65d74e2468410f4293ad56926d1db769544  flux.tar.gz' | sha256sum --check
+          tar xzf flux.tar.gz flux
+          sudo mv flux /usr/local/bin/
 
       - name: Validate Flux prerequisites
         run: |

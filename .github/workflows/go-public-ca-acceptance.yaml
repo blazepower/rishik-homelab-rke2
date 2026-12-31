@@ -37,7 +37,7 @@ jobs:
 
       - name: Install pinned Crane with patched Go
         env:
-          GOTOOLCHAIN: go1.27.3
+          GOTOOLCHAIN: go1.27.5
         run: |
           go install github.com/google/go-containerregistry/cmd/crane@v0.22.1
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"

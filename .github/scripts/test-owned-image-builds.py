@@ -70,7 +70,7 @@ class OwnedBuildTests(unittest.TestCase):
 
     def test_fixed_toolchain_and_package_floors(self):
         hardcover = (ROOT / "apps" / "hardcover-sync" / "src" / "Dockerfile").read_text()
-        self.assertIn("FROM golang:1.27.4-bookworm AS build", hardcover)
+        self.assertRegex(hardcover, r"(?m)^FROM golang:1\.27\.5-bookworm@sha256:[0-9a-f]{64} AS build$")
         self.assertIn("ge 20250419~deb12u2", hardcover)
 
     def test_retired_kindle_sender_has_no_gitops_or_build_entrypoints(self):
