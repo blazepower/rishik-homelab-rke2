@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SHARED = ROOT / "apps" / "_shared" / "media-ca-hardening"
 RUNTIME_EVIDENCE = json.loads((ROOT / ".github" / "security" / "media-runtime-ca-hardening-20261026.json").read_text())
 APPS = ("bazarr", "prowlarr", "sabnzbd")
+VENDOR_DENIED_COPIES = {"bazarr": 1, "prowlarr": 2, "sabnzbd": 0}
 REGISTRY = DOCKER = False
 ALLOW_SAB_BOOTSTRAP_NETWORK = False
 CRANE = "crane"
@@ -959,7 +960,7 @@ printf '%s\n%s\n' "$REGISTRY" "$DOCKER_MOD"
             if command[:2] == ["docker", "version"]:
                 output = "linux/amd64"
             elif "media-ca-filter-" in " ".join(command) and command[:2] == ["docker", "run"]:
-                output = '{"removed_certificate_copies": 1}'
+                output = '{"removed_certificate_copies": 0}'
             elif command[:3] == ["docker", "network", "disconnect"]:
                 detached = True
             elif command[:2] == ["docker", "inspect"]:
@@ -1146,7 +1147,7 @@ class MediaSabFailureDiagnosticsTests(unittest.TestCase):
             if command[:2] == ["docker", "version"]:
                 output = "linux/amd64"
             elif any("media-ca-filter-" in a for a in command):
-                output = '{"removed_certificate_copies":1}'
+                output = '{"removed_certificate_copies":0}'
             elif "curl" in command:
                 output, code = "000", 7
             return subprocess.CompletedProcess(command, code, output, "")
@@ -1371,7 +1372,8 @@ class MediaRealVendorTests(unittest.TestCase):
                             code = process.wait(timeout=300)
                         errors.seek(0)
                         self.assertEqual(code, 0, errors.read().decode(errors="replace"))
-                    self.assertGreater(matches, 0, "Historical vendor stores must not be relabeled as deployed clear")
+                    self.assertIn("etc/ssl/certs/ca-certificates.crt", observed)
+                    self.assertEqual(matches, VENDOR_DENIED_COPIES[app])
                     for package in guard.PACKAGES[app]:
                         self.assertIn(package + "/cacert.pem", observed)
                     print(f"\n{app}: {len(observed)} public vendor stores parsed; {matches} baseline denied copies; no image execution")
@@ -1431,7 +1433,7 @@ class MediaRealVendorTests(unittest.TestCase):
                         "-B", "/ca-guard/ca-overlay.py", "--root", "/ca-store", "--app", app,
                         "--policy", "/ca-guard/blocked-spkis.sha256",
                     ], check=True, capture_output=True, text=True, timeout=90)
-                    self.assertGreater(json.loads(filtered.stdout)["removed_certificate_copies"], 0)
+                    self.assertEqual(json.loads(filtered.stdout)["removed_certificate_copies"], VENDOR_DENIED_COPIES[app])
                     subprocess.run(main_command(app, name, volume, token, network, allow_network),
                                    check=True, capture_output=True, timeout=90)
                     if allow_network:
@@ -1464,6 +1466,16 @@ class MediaRealVendorTests(unittest.TestCase):
                         bootstrap = verify_sab_bootstrap(name, mod, observers)
                         disconnect_bootstrap_network(name, network)
                         print("\nSAB bootstrap accepted before offline trust checks: " + json.dumps(bootstrap))
+                    if app == "sabnzbd":
+                        subprocess.run([
+                            "docker", "exec", name, "python3", "-B", "-c",
+                            "import json, urllib.request; from importlib.metadata import version; "
+                            "from importlib.util import find_spec; "
+                            "assert version('PyJWT') == '2.15.1' and version('certifi') == '2026.11.20'; "
+                            "assert find_spec('orjson') is None; "
+                            "url = 'http://127.0.0.1:8080/sabnzbd/api?mode=version&output=json'; "
+                            "assert json.load(urllib.request.urlopen(url, timeout=5))['version'] == '5.2.1'",
+                        ], check=True, capture_output=True, timeout=30)
                     for path in guard.TREES + guard.PACKAGES[app]:
                         write = subprocess.run([
                             "docker", "exec", name, "/bin/sh", "-ec",

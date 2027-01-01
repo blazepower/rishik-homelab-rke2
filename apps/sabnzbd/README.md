@@ -6,6 +6,18 @@ SABnzbd is a free and open-source binary newsreader. It simplifies the process o
 
 This deployment uses the [bjw-s app-template Helm chart](https://github.com/bjw-s/helm-charts/tree/main/charts/other/app-template) with the linuxserver.io SABnzbd container image.
 
+## SABnzbd 5.2 upgrade gate
+
+The [5.2.1 release](https://github.com/sabnzbd/sabnzbd/releases/tag/5.2.1)
+removes orjson. The pinned image includes PyJWT 2.15.1 and Certifi 2026.11.20.
+Keep the read-only CA overlay even though the vendor PEM stores now pass.
+
+Do not deploy this image over a 5.1 configuration with `verify_xff_header=0`
+without first testing forwarded requests through both Traefik and Tailscale.
+Limit proxy trust to the intended proxies, not the whole cluster. A successful
+direct version probe does not prove either ingress works. Check the TV codec
+guard using the `SAB_*` environment; 5.2 no longer passes positional arguments.
+
 ## SABnzbd 5.1
 
 The 5.1 container automatically benefits from retrying only missing articles, container-aware Article Cache limits, and improved shutdown handling. Future post-processing scripts must parse `SAB_FILES` as a JSON list rather than treating it as a plain string.
