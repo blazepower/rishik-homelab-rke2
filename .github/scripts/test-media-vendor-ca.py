@@ -143,10 +143,11 @@ class MediaVendorPinTests(unittest.TestCase):
 
     def test_sonarr_build_number_reset_must_not_cause_a_downgrade(self):
         app = json.loads(EVIDENCE.read_text())["applications"]["sonarr"]
-        self.assertIn("4.0.20.3014-ls1@", app["gitops_image"])
+        self.assertIn("4.0.20.3014-ls11@", app["gitops_image"])
         self.assertEqual(app["rejected_older_candidate"]["version"], "4.0.20.3014-ls329")
         self.assertEqual(app["rejected_older_candidate"]["pem_status"], "DENIED")
-        self.assertLess(app["rejected_older_candidate"]["created"], app["selected_created"])
+        self.assertLess(app["rejected_older_candidate"]["created"], app["previous_created"])
+        self.assertLess(app["previous_created"], app["selected_created"])
 
 
 class MediaPemScannerTests(unittest.TestCase):

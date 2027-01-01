@@ -83,28 +83,30 @@
       "coverage": "Fresh registry export selected vendor PEM files clear; candidate image was not executed and native/embedded runtime trust is not certified. Existing live image remains denied until separately approved deployment."
     },
     "sonarr": {
-      "gitops_image": "lscr.io/linuxserver/sonarr:4.0.20.3014-ls1@sha256:48e36b608b461273b9dae857725cd0561a127f2c694b687318f6d0c5ce63e5c9",
+      "gitops_image": "lscr.io/linuxserver/sonarr:4.0.20.3014-ls11@sha256:d6bac2bcea29983e4588289bfcea8264639a7f2fce5d2a71af2c4283c15e9293",
       "live_imageID": "lscr.io/linuxserver/sonarr@sha256:48e36b608b461273b9dae857725cd0561a127f2c694b687318f6d0c5ce63e5c9",
-      "selected_amd64": "lscr.io/linuxserver/sonarr@sha256:a674ae620ca7ce1246b377bcac13a7500567196cf2207059e68146fa4dc169f7",
-      "selected_created": "2026-10-24T01:47:20.160291846Z",
+      "previous_amd64": "lscr.io/linuxserver/sonarr@sha256:a674ae620ca7ce1246b377bcac13a7500567196cf2207059e68146fa4dc169f7",
+      "previous_created": "2026-10-24T01:47:20.160291846Z",
+      "selected_amd64": "lscr.io/linuxserver/sonarr@sha256:edf01b3173778d3c5ab75b40ad6952d752d08f1bcb12baeb3517a2de0c33cb37",
+      "selected_created": "2026-12-26T03:14:13.375148592Z",
       "selected_pem_status": "PEM_STORES_CLEAR",
       "selected_denied": [],
       "selected_uninspected_stores": [],
       "selected_system_bundle_paths": ["etc/ssl/cert.pem", "etc/ssl/certs/ca-certificates.crt"],
-      "remediation": "PRESERVE_ALREADY_PEM_CLEAR_PIN",
+      "remediation": "SAME_VERSION_BROTLI_SECURITY_REBUILD",
       "rejected_older_candidate": {
         "version": "4.0.20.3014-ls329",
         "created": "2026-10-15T18:59:27.192106664Z",
         "immutable_amd64": "lscr.io/linuxserver/sonarr@sha256:aae7c64ef13a4055c5b00607d5f2a2997d5a03304eb96e1930f9665728192e75",
         "pem_status": "DENIED",
-        "reason": "Vendor build numbering reset; numeric ls329 is older than the currently deployed ls1. Current stable alias resolves to the deployed clear child."
+        "reason": "Vendor build numbering reset; numeric ls329 is older than both ls1 and ls11."
       },
       "live_runtime": {
         "frameworks": ["Microsoft.NETCore.App 6.0.13", "Microsoft.AspNetCore.App 6.0.13"],
         "native_crypto_library": "/app/sonarr/bin/libSystem.Security.Cryptography.Native.OpenSsl.so",
         "native_chain_rejection_verified": false
       },
-      "coverage": "Fresh immutable registry PEM scan and actual live public PEM reads clear; native/embedded runtime trust and end-to-end chain rejection are not certified."
+      "coverage": "Historical live fields refer to ls1. The ls11 amd64 registry export had 119 inspected public stores, no blocked keys, Brotli 1.2.1-r0 and all 525 app/sonarr/bin files identical to ls1. Native/embedded runtime trust and end-to-end chain rejection are not certified."
     },
     "sabnzbd": {
       "gitops_image": "lscr.io/linuxserver/sabnzbd:5.1.3-ls278@sha256:3ac1c9ea03bafa2588dd8acdcb809857bae305e71d2d90e11d689c78076a9c01",
