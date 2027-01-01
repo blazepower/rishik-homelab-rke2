@@ -58,6 +58,7 @@
         "libjxl": "0.11.2-r0",
         "libssl3": "3.5.10-r0",
         "libxml2": "2.13.9-r2",
+        "nghttp3": "1.13.1-r0",
         "openexr": "3.4.13-r0",
         "openexr-libiex": "3.4.13-r0",
         "openexr-libilmthread": "3.4.13-r0",

@@ -8,7 +8,8 @@ behind fresh storage/backup gates; retain all existing read-only CA guards.
 Go 1.27.4 musl builder. The runtime inherits every vendor layer, configuration,
 entrypoint, user and healthcheck. Stash rebuilds the application binary and
 updates the exact Alpine 3.23 `runtime_packages` in `sources.json`, including
-the OpenEXR, GLib, Brotli and OpenSSL fixes. It has no source patch. Both
+the OpenEXR, GLib, Brotli and OpenSSL fixes. Keep the existing `nghttp3`
+pin because the newer libcurl no longer pulls it in. Stash has no source patch. Both
 images compare the full APK inventory and reject undeclared dependency or
 architecture changes. Gluetun additionally has the source overlay below;
 license and corresponding-source/build evidence are added under
