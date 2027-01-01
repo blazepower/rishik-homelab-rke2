@@ -12,11 +12,17 @@ The [5.2.1 release](https://github.com/sabnzbd/sabnzbd/releases/tag/5.2.1)
 removes orjson. The pinned image includes PyJWT 2.15.1 and Certifi 2026.11.20.
 Keep the read-only CA overlay even though the vendor PEM stores now pass.
 
-Do not deploy this image over a 5.1 configuration with `verify_xff_header=0`
-without first testing forwarded requests through both Traefik and Tailscale.
-Limit proxy trust to the intended proxies, not the whole cluster. A successful
-direct version probe does not prove either ingress works. Check the TV codec
-guard using the `SAB_*` environment; 5.2 no longer passes positional arguments.
+Apply and verify `sabnzbd-allow-ingress` before upgrading. SAB accepts IP
+ranges, not Kubernetes selectors. Both workers can host Traefik, so the app
+trusts forwarded headers from the two worker pod ranges. The NetworkPolicy
+limits which pods can connect: Traefik and the three direct clients are in
+that trust boundary. Do not broaden ingress or remove the policy while those
+ranges are trusted. Recheck both controls when changing workers or clients.
+
+Verify the LAN UI, the version endpoint from each client, and that the
+Tailscale proxy cannot reach SAB. Check the TV codec guard using the `SAB_*`
+environment; 5.2 no longer passes positional arguments. The v2 ConfigMap
+name prevents the old 5.1 pod from reloading the new reconciler in place.
 
 ## SABnzbd 5.1
 
@@ -92,12 +98,16 @@ No transcoder is installed as a service and no file conversion is performed.
 Before SAB starts, the `codec-config` init container uses the same SAB image and
 its bundled `configobj` library to reconcile only:
 
+- `misc.verify_xff_header=1` and `misc.xff_trusted_hosts` for the two worker pod CIDRs
+- `misc.local_ranges` for `192.168.1.0/24` and those worker CIDRs, excluding tailnet addresses
 - `misc.script_dir=/codec-guard/scripts`
 - `misc.script_can_fail=1`
 - the three retention/alternative settings listed above
 - `categories.tv.script=codec-guard.py`
 
-Other settings, credentials, providers, category paths, processing modes and
+The reconciler requires `inet_exposure=0` and the existing LAN hostname and
+refuses to replace custom proxy or local ranges. Other settings, credentials,
+providers, category paths, processing modes and
 cleanup rules are preserved. Configuration contents are never logged. The write
 is staged on the config PVC with restrictive permissions, parsed/read back,
 ownership/mode preserved, and atomically replaced. Parsing errors, existing

@@ -196,6 +196,10 @@ class CodecTests(Fixture):
 
 INI = """# Dummy secrets only. Never read live configuration in these tests.
 [misc]
+inet_exposure = 0
+host_whitelist = sabnzbd.homelab, existing.example
+verify_xff_header = 0
+local_ranges = ,
 api_key = dummy-key-KEEP
 password = dummy-password-KEEP
 servers = unrelated-value
@@ -251,6 +255,47 @@ class ConfigTests(Fixture):
         self.assertNotIn("dummy-key", self.output.getvalue())
         self.assertNotIn("dummy-password", self.output.getvalue())
         self.assertNotIn("dummy-provider-secret", self.output.getvalue())
+
+    def test_upgrade_preserves_local_only_access_and_rejects_custom_trust(self):
+        config.reconcile(self.ini)
+        misc = config.load(self.ini)["misc"]
+        self.assertEqual(misc["verify_xff_header"], "1")
+        self.assertEqual(misc["inet_exposure"], "0")
+        self.assertEqual(misc["host_whitelist"], ["sabnzbd.homelab", "existing.example"])
+        self.assertEqual(misc["xff_trusted_hosts"], ["10.42.1.0/24", "10.42.2.0/24"])
+        self.assertEqual(misc["local_ranges"], ["192.168.1.0/24", "10.42.1.0/24", "10.42.2.0/24"])
+        for old, new in (
+            ("inet_exposure = 0", "inet_exposure = 4"),
+            ("sabnzbd.homelab", "other.example"),
+            ("local_ranges = ,", "local_ranges = 192.0.2.0/24,"),
+            ("local_ranges = ,", "xff_trusted_hosts = 10.0.0.0/8,"),
+        ):
+            content = INI.replace(old, new)
+            self.ini.write_text(content, encoding="ascii")
+            with self.subTest(new=new), self.assertRaises(config.ConfigError):
+                config.reconcile(self.ini)
+            self.assertEqual(self.ini.read_text(), content)
+
+    def test_forwarded_headers_require_restricted_ingress(self):
+        directory = ROOT / "apps" / "sabnzbd"
+        self.assertIn("networkpolicy.yaml", yaml.safe_load((directory / "kustomization.yaml").read_text())["resources"])
+        policy = yaml.safe_load((directory / "networkpolicy.yaml").read_text())
+        self.assertEqual(policy["metadata"]["namespace"], "media")
+        spec = policy["spec"]
+        self.assertIn("Ingress", spec["policyTypes"])
+
+        def selector(name, instance):
+            return {"matchLabels": {"app.kubernetes.io/name": name, "app.kubernetes.io/instance": instance}}
+
+        self.assertEqual(spec["podSelector"], selector("sabnzbd", "sabnzbd"))
+        rule, = spec["ingress"]
+        self.assertEqual(rule["ports"], [{"protocol": "TCP", "port": 8080}])
+        peers = [{"podSelector": selector(name, name)} for name in ("sonarr", "radarr", "bookshelf")]
+        peers.append({
+            "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
+            "podSelector": selector("traefik", "traefik-kube-system"),
+        })
+        self.assertCountEqual(rule["from"], peers)
 
     def test_check_is_read_only_and_detects_drift(self):
         before = self.ini.read_bytes()

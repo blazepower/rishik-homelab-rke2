@@ -2,7 +2,7 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: sabnzbd-codec-guard
+  name: sabnzbd-codec-guard-v2
   namespace: media
 data:
   codec-guard.py: |
@@ -191,7 +191,12 @@ data:
 
     SCRIPT_DIR = "/codec-guard/scripts"
     SCRIPT = "codec-guard.py"
+    # Canal restricts the actual peers by namespace and pod labels before SAB sees them.
+    WORKER_PODS = ["10.42.1.0/24", "10.42.2.0/24"]
     MISC = {
+        "verify_xff_header": "1",
+        "xff_trusted_hosts": WORKER_PODS,
+        "local_ranges": ["192.168.1.0/24", *WORKER_PODS],
         "script_dir": SCRIPT_DIR,
         "script_can_fail": "1",
         # Disable legacy migration and automatic history removal for the pilot.
@@ -217,6 +222,12 @@ data:
             raise ConfigError("existing misc/categories sections required")
         misc = result["misc"]
         categories = result["categories"]
+        hosts = misc.get("host_whitelist")
+        if misc.get("inet_exposure") != "0" or not isinstance(hosts, list) or "sabnzbd.homelab" not in hosts:
+            raise ConfigError("expected local-only access and the LAN hostname")
+        for key in ("local_ranges", "xff_trusted_hosts"):
+            if misc.get(key, []) not in ([], MISC[key]):
+                raise ConfigError("custom access ranges require manual review")
         if "tv" not in categories or "*" not in categories:
             raise ConfigError("existing tv/default categories required")
         if misc.get("script_dir", "") not in ("", SCRIPT_DIR):
@@ -287,7 +298,7 @@ data:
         finally:
             if created and staging.exists():
                 staging.unlink()
-        print("codec-guard config: reconciled TV script, failure flag and retention only")
+        print("codec-guard config: reconciled local proxy, TV script, failure flag and retention")
 
     if __name__ == "__main__":
         try:
