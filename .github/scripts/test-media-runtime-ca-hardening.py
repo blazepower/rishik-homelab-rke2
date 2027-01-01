@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SHARED = ROOT / "apps" / "_shared" / "media-ca-hardening"
 RUNTIME_EVIDENCE = json.loads((ROOT / ".github" / "security" / "media-runtime-ca-hardening-20261026.json").read_text())
 APPS = ("bazarr", "prowlarr", "sabnzbd")
-VENDOR_DENIED_COPIES = {"bazarr": 1, "prowlarr": 2, "sabnzbd": 0}
+VENDOR_DENIED_COPIES = {"bazarr": 1, "prowlarr": 0, "sabnzbd": 0}
 REGISTRY = DOCKER = False
 ALLOW_SAB_BOOTSTRAP_NETWORK = False
 CRANE = "crane"
@@ -534,9 +534,8 @@ class MediaOverlayWiringTests(unittest.TestCase):
             ref = values(app)["controllers"][app]["containers"]["app"]["image"]
             self.assertEqual(ref["repository"] + "@" + ref["tag"].split("@", 1)[1],
                              evidence["immutable_platform_evidence"][app]["index"])
-        # Prowlarr's init-only helper rolls separately from the Bazarr service.
         helper = evidence["immutable_platform_evidence"]["prowlarr"]["filter_helper"]
-        self.assertRegex(helper, r"^lscr\.io/linuxserver/bazarr:[^@]+@sha256:[0-9a-f]{64}$")
+        self.assertRegex(helper, r"^python:3\.15-alpine@sha256:[0-9a-f]{64}$")
         acceptance = evidence["sab_complete_mod_acceptance"]
         self.assertEqual(acceptance["status"], "REQUIRED_NOT_RUN")
         self.assertTrue(acceptance["execution_networking_added"])
@@ -1335,7 +1334,7 @@ class MediaRealVendorTests(unittest.TestCase):
         digest = subprocess.check_output(
             [CRANE, "digest", "--platform=linux/amd64", image("prowlarr", "ca-filter")], text=True, timeout=120
         ).strip()
-        self.assertEqual(helper, "lscr.io/linuxserver/bazarr@" + digest)
+        self.assertEqual(helper, "python@" + digest)
         for app in APPS:
             with self.subTest(app=app):
                 log = ROOT / ("media-ca-export-" + uuid.uuid4().hex + ".log")

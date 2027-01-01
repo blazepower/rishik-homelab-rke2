@@ -24,12 +24,13 @@ spec:
     timeout: 15m
   upgrade:
     remediation:
-      retries: 1
-      strategy: uninstall
+      retries: 0
+      remediateLastFailure: false
     timeout: 15m
   values:
     controllers:
       prowlarr:
+        strategy: Recreate
         annotations:
           reloader.stakater.com/auto: "true"
 
@@ -37,8 +38,11 @@ spec:
           ca-copy:
             image:
               repository: lscr.io/linuxserver/prowlarr
-              tag: "2.6.5.5623-ls165@sha256:b3b00047ed20f6ce2b16780145cb6a0acb51c9e28ea6aa6f5dcd33c7034f1797"
+              tag: "3.2.1.5871-ls175@sha256:1e7ebf860496bf38d1fd2886a8589ec13b833f56f41e5a02f2ced826292673ae"
             command: ["/bin/sh", "/ca-guard/copy-ca-overlay.sh", "prowlarr"]
+            resources:
+              requests: {cpu: 25m, memory: 32Mi}
+              limits: {cpu: 250m, memory: 64Mi}
             securityContext:
               allowPrivilegeEscalation: false
               readOnlyRootFilesystem: true
@@ -46,10 +50,13 @@ spec:
                 drop: ["ALL"]
           ca-filter:
             image:
-              repository: lscr.io/linuxserver/bazarr
-              tag: "v1.6.2-ls369@sha256:946dc8c5bb5331418eac60050cf40a63cb8f66ac039841dda493870e3559799c"
+              repository: python
+              tag: "3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b"
             command: ["python3", "-B", "/ca-guard/ca-overlay.py"]
             args: ["--root", "/ca-store", "--app", "prowlarr", "--policy", "/ca-guard/blocked-spkis.sha256"]
+            resources:
+              requests: {cpu: 25m, memory: 64Mi}
+              limits: {cpu: 250m, memory: 128Mi}
             securityContext:
               allowPrivilegeEscalation: false
               readOnlyRootFilesystem: true
@@ -60,7 +67,18 @@ spec:
           app:
             image:
               repository: lscr.io/linuxserver/prowlarr
-              tag: "2.6.5.5623-ls165@sha256:b3b00047ed20f6ce2b16780145cb6a0acb51c9e28ea6aa6f5dcd33c7034f1797"
+              tag: "3.2.1.5871-ls175@sha256:1e7ebf860496bf38d1fd2886a8589ec13b833f56f41e5a02f2ced826292673ae"
+            probes:
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /ping
+                    port: 9696
+                  periodSeconds: 10
+                  timeoutSeconds: 5
+                  failureThreshold: 3
             env:
               - name: PUID
                 valueFrom:

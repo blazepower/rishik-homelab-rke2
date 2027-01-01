@@ -36,25 +36,22 @@
       "coverage": "Historical live fields refer to ls369. The ls376 amd64 export had 121 public stores, one denied copy in certifi, Brotli 1.2.1-r0 and GLib 2.86.5-r0. Only the package_info build stamp changed among 6791 app files. This is not runtime or chain rejection certification."
     },
     "prowlarr": {
-      "gitops_image": "lscr.io/linuxserver/prowlarr:2.6.5.5623-ls165@sha256:b3b00047ed20f6ce2b16780145cb6a0acb51c9e28ea6aa6f5dcd33c7034f1797",
+      "gitops_image": "lscr.io/linuxserver/prowlarr:3.2.1.5871-ls175@sha256:1e7ebf860496bf38d1fd2886a8589ec13b833f56f41e5a02f2ced826292673ae",
       "live_imageID": "lscr.io/linuxserver/prowlarr@sha256:b3b00047ed20f6ce2b16780145cb6a0acb51c9e28ea6aa6f5dcd33c7034f1797",
-      "selected_amd64": "lscr.io/linuxserver/prowlarr@sha256:9ad6d7c7f1334a879b1d8aa488539c8cad5d19e7a876bb2ca2f6fd47b23fbc81",
-      "selected_created": "2026-10-20T19:04:15.300764825Z",
-      "selected_pem_status": "DENIED",
-      "selected_denied": [
-        "etc/ssl/certs/ca-certificates.crt",
-        "usr/share/ca-certificates/mozilla/emSign_ECC_Root_CA_-_G3.crt"
-      ],
+      "previous_amd64": "lscr.io/linuxserver/prowlarr@sha256:9ad6d7c7f1334a879b1d8aa488539c8cad5d19e7a876bb2ca2f6fd47b23fbc81",
+      "selected_amd64": "lscr.io/linuxserver/prowlarr@sha256:7595617201df9f5569a3085c699fdd5614688af256f0cee839c50f6c0be4661f",
+      "selected_created": "2026-12-30T11:17:14.923523104Z",
+      "selected_pem_status": "PEM_STORES_CLEAR",
+      "selected_denied": [],
       "selected_uninspected_stores": [],
       "selected_system_bundle_paths": ["etc/ssl/cert.pem", "etc/ssl/certs/ca-certificates.crt"],
-      "remediation": "BLOCKED",
-      "blocker": "Newest observed stable 2.6.5.5623-ls165 retains denied OS roots. Development/nightly channels are not verified compatible replacements.",
+      "remediation": "VENDOR_3_2_1_WITH_READ_ONLY_OVERLAY",
       "live_runtime": {
         "frameworks": ["Microsoft.NETCore.App 8.0.27", "Microsoft.AspNetCore.App 8.0.27"],
         "native_crypto_library": "/app/prowlarr/bin/libSystem.Security.Cryptography.Native.OpenSsl.so",
         "native_chain_rejection_verified": false
       },
-      "coverage": "Actual public PEM reads and public .NET runtimeconfig metadata only; native/embedded runtime trust is not certified."
+      "coverage": "Historical live fields refer to ls165, with two denied vendor copies. The ls175 amd64 export had 119 public stores with no denied keys and .NET 10.0.16 runtime metadata. Native chain rejection is not certified."
     },
     "radarr": {
       "gitops_image": "lscr.io/linuxserver/radarr:6.4.4.10685-ls324@sha256:41fdc1672209c2ef31c5260015ec8b96e3c75513e60a667eb052e1ff54b4cfa9",

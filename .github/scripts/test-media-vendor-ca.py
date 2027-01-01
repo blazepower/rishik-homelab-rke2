@@ -130,16 +130,15 @@ class MediaVendorPinTests(unittest.TestCase):
 
     def test_only_pem_clear_candidates_are_selected_as_clear(self):
         apps = json.loads(EVIDENCE.read_text())["applications"]
-        for app in ("radarr", "sonarr", "sabnzbd"):
+        for app in ("prowlarr", "radarr", "sonarr", "sabnzbd"):
             entry = apps[app]
             self.assertEqual(entry["selected_pem_status"], "PEM_STORES_CLEAR")
             self.assertFalse(entry["selected_denied"])
             self.assertFalse(entry["selected_uninspected_stores"])
             self.assertIn(SYSTEM_BUNDLE, entry["selected_system_bundle_paths"])
-        for app in ("bazarr", "prowlarr"):
-            self.assertEqual(apps[app]["selected_pem_status"], "DENIED")
-            self.assertTrue(apps[app]["selected_denied"])
-            self.assertEqual(apps[app]["remediation"], "BLOCKED")
+        self.assertEqual(apps["bazarr"]["selected_pem_status"], "DENIED")
+        self.assertTrue(apps["bazarr"]["selected_denied"])
+        self.assertEqual(apps["bazarr"]["remediation"], "BLOCKED")
 
     def test_sonarr_build_number_reset_must_not_cause_a_downgrade(self):
         app = json.loads(EVIDENCE.read_text())["applications"]["sonarr"]
@@ -223,7 +222,7 @@ class MediaRegistryPemTests(unittest.TestCase):
         if not REGISTRY:
             self.skipTest("Fresh registry scan requires explicit --registry")
         evidence = json.loads(EVIDENCE.read_text())["applications"]
-        for app in ("radarr", "sonarr", "sabnzbd"):
+        for app in ("prowlarr", "radarr", "sonarr", "sabnzbd"):
             with self.subTest(app=app):
                 image = evidence[app]["selected_amd64"]
                 resolved = subprocess.run(

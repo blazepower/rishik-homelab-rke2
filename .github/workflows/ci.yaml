@@ -112,6 +112,10 @@ jobs:
       - name: Install trust test dependencies
         run: pip install cryptography PyYAML
 
+      - name: Rehearse Servarr upgrades on disposable SQLite databases
+        if: github.event_name == 'workflow_dispatch'
+        run: python3 -B .github/scripts/test-servarr-upgrade.py
+
       - name: Install pinned Crane with patched Go
         env:
           GOTOOLCHAIN: go1.27.5

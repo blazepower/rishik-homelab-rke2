@@ -51,7 +51,7 @@
   },
   "design": {
     "ca-copy": "Runs only /bin/sh in the exact original pinned application image, copying public OS trust trees and complete known certifi packages into a fresh emptyDir. No user config/media mounts.",
-    "ca-filter": "Runs stock Python with bytecode disabled against that isolated snapshot. Bazarr and SABnzbd use their original application images; Prowlarr uses the already pinned Bazarr vendor image because Prowlarr has neither Python nor OpenSSL CLI.",
+    "ca-filter": "Runs stock Python with bytecode disabled against that isolated snapshot. Bazarr and SABnzbd use their original application images; Prowlarr uses the pinned Python Alpine image from the media policy jobs.",
     "fail_closed": "Kubernetes must complete the ordinary ca-copy and ca-filter init containers before any original application container starts. No custom-cont-init.d hook, s6 failure propagation assumption or fallback is used.",
     "main": "Original vendor /init, application image/version, environment, auth/data initialization, probes, PVC mounts and SAB codec configuration command are retained. Main container receives only read-only trust overlays.",
     "immutability": "Mount whole OS source directories, hash directory/bundle, and entire application/pip certifi packages read-only. Do not use environment-only CA redirection or file-only certifi mounts that leave package replacement unguarded.",
@@ -71,11 +71,11 @@
       ]
     },
     "prowlarr": {
-      "index": "lscr.io/linuxserver/prowlarr@sha256:b3b00047ed20f6ce2b16780145cb6a0acb51c9e28ea6aa6f5dcd33c7034f1797",
-      "amd64": "lscr.io/linuxserver/prowlarr@sha256:9ad6d7c7f1334a879b1d8aa488539c8cad5d19e7a876bb2ca2f6fd47b23fbc81",
-      "filter_helper": "lscr.io/linuxserver/bazarr:v1.6.2-ls369@sha256:946dc8c5bb5331418eac60050cf40a63cb8f66ac039841dda493870e3559799c",
-      "filter_helper_amd64": "lscr.io/linuxserver/bazarr@sha256:7f086a154470936463db52ad1fb9ea77cbcd2ee962ab08f08dad13540dde41e1",
-      "native_runtime": ".NET 8.0.27; stock native OpenSSL library; no Python/OpenSSL CLI"
+      "index": "lscr.io/linuxserver/prowlarr@sha256:1e7ebf860496bf38d1fd2886a8589ec13b833f56f41e5a02f2ced826292673ae",
+      "amd64": "lscr.io/linuxserver/prowlarr@sha256:7595617201df9f5569a3085c699fdd5614688af256f0cee839c50f6c0be4661f",
+      "filter_helper": "python:3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b",
+      "filter_helper_amd64": "python@sha256:126f2210ebec7ff8255c04c07ffe01d28b3bbce1bad53db9eb07291d26515b42",
+      "native_runtime": ".NET 10.0.16; native chain rejection not certified"
     },
     "sabnzbd": {
       "index": "lscr.io/linuxserver/sabnzbd@sha256:dfadf85afbfbc13e93454e6f281cfdfc0ede61f91430274c095d35905862466b",

@@ -11,7 +11,7 @@ This deployment uses the [bjw-s app-template Helm chart](https://github.com/bjw-
 | Setting | Value |
 |---------|-------|
 | **Namespace** | `media` |
-| **Node** | `rishik-worker1` (pinned via nodeSelector) |
+| **Node** | Scheduled on an eligible worker |
 | **Storage Class** | `longhorn` |
 | **Config PVC Size** | 1Gi |
 | **User/Group** | PUID=1000, PGID=1000 |
@@ -58,7 +58,15 @@ Prowlarr serves as the central hub for managing indexers used by Sonarr, Radarr,
 
 ## Migration
 
-Configuration should be restored from backup to maintain indexer settings and application integrations.
+Before moving from 2.6.5 to 3.2.1, verify a fresh Longhorn snapshot and completed
+backup of `prowlarr-config`. Both releases use SQLite migration 44. `Recreate`
+keeps one writer; `/ping` gates readiness. The CA filter uses the media policy
+Python image and mounts neither the application database nor media.
+
+Compare indexers, application sync levels, authentication and health checks
+against the pre-upgrade baseline. Failed upgrades must not automatically
+uninstall or downgrade. Stop the writer and restore the pre-upgrade config
+to a separate volume before switching back to the old image if needed.
 
 ## Environment Variables
 
