@@ -12,20 +12,18 @@
   },
   "applications": {
     "bazarr": {
-      "gitops_image": "lscr.io/linuxserver/bazarr:v1.6.2-ls369@sha256:946dc8c5bb5331418eac60050cf40a63cb8f66ac039841dda493870e3559799c",
+      "gitops_image": "lscr.io/linuxserver/bazarr:v1.6.2-ls376@sha256:0cefde35456b7091f6431186d125f70b979584f1761b88e06656384a8e53fada",
       "live_imageID": "lscr.io/linuxserver/bazarr@sha256:946dc8c5bb5331418eac60050cf40a63cb8f66ac039841dda493870e3559799c",
-      "selected_amd64": "lscr.io/linuxserver/bazarr@sha256:7f086a154470936463db52ad1fb9ea77cbcd2ee962ab08f08dad13540dde41e1",
-      "selected_created": "2026-10-21T00:03:04.678681023Z",
+      "previous_amd64": "lscr.io/linuxserver/bazarr@sha256:7f086a154470936463db52ad1fb9ea77cbcd2ee962ab08f08dad13540dde41e1",
+      "previous_created": "2026-10-21T00:03:04.678681023Z",
+      "selected_amd64": "lscr.io/linuxserver/bazarr@sha256:355c460add0e1689cbfafea6bd7d09ef83daab7b85a4139c537245dff9bc8b6b",
+      "selected_created": "2026-12-09T05:42:47.080169055Z",
       "selected_pem_status": "DENIED",
-      "selected_denied": [
-        "app/bazarr/bin/libs/certifi/cacert.pem",
-        "etc/ssl/certs/ca-certificates.crt",
-        "usr/share/ca-certificates/mozilla/emSign_ECC_Root_CA_-_G3.crt"
-      ],
+      "selected_denied": ["app/bazarr/bin/libs/certifi/cacert.pem"],
       "selected_uninspected_stores": [],
       "selected_system_bundle_paths": ["etc/ssl/cert.pem", "etc/ssl/certs/ca-certificates.crt"],
       "remediation": "BLOCKED",
-      "blocker": "Newest observed stable v1.6.2-ls369 remains denied in both OS and vendored application certifi stores. Development 1.6.3-beta builds were not substituted for stable.",
+      "blocker": "The v1.6.2-ls376 OS stores are clear but vendored certifi still contains the denied root. Retain the read-only runtime CA overlay.",
       "live_runtime": {
         "openssl": "OpenSSL 3.5.9 29 Sep 2026",
         "default_context": {"root_count": 121, "denied_key_present": true},
@@ -35,7 +33,7 @@
           "denied_key_present": true
         }
       },
-      "coverage": "Actual public PEM reads and Python native/context root enumeration; no application chain rejection or broader embedded-runtime certification."
+      "coverage": "Historical live fields refer to ls369. The ls376 amd64 export had 121 public stores, one denied copy in certifi, Brotli 1.2.1-r0 and GLib 2.86.5-r0. Only the package_info build stamp changed among 6791 app files. This is not runtime or chain rejection certification."
     },
     "prowlarr": {
       "gitops_image": "lscr.io/linuxserver/prowlarr:2.6.5.5623-ls165@sha256:b3b00047ed20f6ce2b16780145cb6a0acb51c9e28ea6aa6f5dcd33c7034f1797",

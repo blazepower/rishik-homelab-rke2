@@ -62,8 +62,8 @@
   },
   "immutable_platform_evidence": {
     "bazarr": {
-      "index": "lscr.io/linuxserver/bazarr@sha256:946dc8c5bb5331418eac60050cf40a63cb8f66ac039841dda493870e3559799c",
-      "amd64": "lscr.io/linuxserver/bazarr@sha256:7f086a154470936463db52ad1fb9ea77cbcd2ee962ab08f08dad13540dde41e1",
+      "index": "lscr.io/linuxserver/bazarr@sha256:0cefde35456b7091f6431186d125f70b979584f1761b88e06656384a8e53fada",
+      "amd64": "lscr.io/linuxserver/bazarr@sha256:355c460add0e1689cbfafea6bd7d09ef83daab7b85a4139c537245dff9bc8b6b",
       "python": "3.12",
       "certifi_packages": [
         "/app/bazarr/bin/libs/certifi",
@@ -73,7 +73,8 @@
     "prowlarr": {
       "index": "lscr.io/linuxserver/prowlarr@sha256:b3b00047ed20f6ce2b16780145cb6a0acb51c9e28ea6aa6f5dcd33c7034f1797",
       "amd64": "lscr.io/linuxserver/prowlarr@sha256:9ad6d7c7f1334a879b1d8aa488539c8cad5d19e7a876bb2ca2f6fd47b23fbc81",
-      "filter_helper": "Exact same Bazarr index/amd64 child recorded above; it never runs vendor /init or makes network requests.",
+      "filter_helper": "lscr.io/linuxserver/bazarr:v1.6.2-ls369@sha256:946dc8c5bb5331418eac60050cf40a63cb8f66ac039841dda493870e3559799c",
+      "filter_helper_amd64": "lscr.io/linuxserver/bazarr@sha256:7f086a154470936463db52ad1fb9ea77cbcd2ee962ab08f08dad13540dde41e1",
       "native_runtime": ".NET 8.0.27; stock native OpenSSL library; no Python/OpenSSL CLI"
     },
     "sabnzbd": {

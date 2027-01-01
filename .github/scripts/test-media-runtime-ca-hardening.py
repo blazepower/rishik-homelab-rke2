@@ -30,6 +30,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 SHARED = ROOT / "apps" / "_shared" / "media-ca-hardening"
+RUNTIME_EVIDENCE = json.loads((ROOT / ".github" / "security" / "media-runtime-ca-hardening-20261026.json").read_text())
 APPS = ("bazarr", "prowlarr", "sabnzbd")
 REGISTRY = DOCKER = False
 ALLOW_SAB_BOOTSTRAP_NETWORK = False
@@ -519,7 +520,7 @@ def cleanup_owned(token):
 
 class MediaOverlayWiringTests(unittest.TestCase):
     def test_preparation_metadata_has_portable_policy_and_exact_vendor_image_bindings(self):
-        evidence = json.loads((ROOT / ".github" / "security" / "media-runtime-ca-hardening-20261026.json").read_text())
+        evidence = RUNTIME_EVIDENCE
         policy = (ROOT / ".github" / "security" / "emudhra-2026.json").read_text(encoding="utf-8")
         self.assertEqual(hashlib.sha256(policy.encode("utf-8")).hexdigest(),
                          evidence["policy_binding"]["canonical_utf8_lf_sha256"])
@@ -528,6 +529,9 @@ class MediaOverlayWiringTests(unittest.TestCase):
             ref = values(app)["controllers"][app]["containers"]["app"]["image"]
             self.assertEqual(ref["repository"] + "@" + ref["tag"].split("@", 1)[1],
                              evidence["immutable_platform_evidence"][app]["index"])
+        # Prowlarr's init-only helper rolls separately from the Bazarr service.
+        helper = evidence["immutable_platform_evidence"]["prowlarr"]["filter_helper"]
+        self.assertRegex(helper, r"^lscr\.io/linuxserver/bazarr:[^@]+@sha256:[0-9a-f]{64}$")
         acceptance = evidence["sab_complete_mod_acceptance"]
         self.assertEqual(acceptance["status"], "REQUIRED_NOT_RUN")
         self.assertTrue(acceptance["execution_networking_added"])
@@ -572,7 +576,8 @@ class MediaOverlayWiringTests(unittest.TestCase):
                     entry = v["persistence"].get(volume, {})
                     self.assertNotIn("globalMounts", entry)
                     self.assertNotIn(name, entry.get("advancedMounts", {}).get(app, {}))
-            self.assertEqual(image(app, "ca-filter"), image("bazarr") if app == "prowlarr" else image(app))
+            expected = RUNTIME_EVIDENCE["immutable_platform_evidence"][app].get("filter_helper", image(app))
+            self.assertEqual(image(app, "ca-filter"), expected)
 
     def test_all_system_trees_and_entire_certifi_packages_are_read_only(self):
         for app in APPS:
@@ -1303,6 +1308,11 @@ class MediaRealVendorTests(unittest.TestCase):
     def test_registry_public_certificates_match_independent_spki_hashes(self):
         if not REGISTRY:
             self.skipTest("Explicit --registry required; no image execution is implied")
+        helper = RUNTIME_EVIDENCE["immutable_platform_evidence"]["prowlarr"]["filter_helper_amd64"]
+        digest = subprocess.check_output(
+            [CRANE, "digest", "--platform=linux/amd64", image("prowlarr", "ca-filter")], text=True, timeout=120
+        ).strip()
+        self.assertEqual(helper, "lscr.io/linuxserver/bazarr@" + digest)
         for app in APPS:
             with self.subTest(app=app):
                 log = ROOT / ("media-ca-export-" + uuid.uuid4().hex + ".log")
