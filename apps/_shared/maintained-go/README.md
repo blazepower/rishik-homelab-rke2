@@ -6,8 +6,11 @@ behind fresh storage/backup gates; retain all existing read-only CA guards.
 
 `sources.json` locks public source, original amd64 runtime, app version and the
 Go 1.27.4 musl builder. The runtime inherits every vendor layer, configuration,
-entrypoint, user and healthcheck. Stash replaces only the application binary.
-Gluetun additionally has the explicit security overlay described below;
+entrypoint, user and healthcheck. Stash rebuilds the application binary and
+updates the exact Alpine 3.23 `runtime_packages` in `sources.json`, including
+the OpenEXR, GLib, Brotli and OpenSSL fixes. It has no source patch. Both
+images compare the full APK inventory and reject undeclared dependency or
+architecture changes. Gluetun additionally has the source overlay below;
 license and corresponding-source/build evidence are added under
 `/usr/share/maintained-go`. Original upstream repositories and exact revisions
 provide corresponding source, with the compiler recipe maintained here.
@@ -78,7 +81,8 @@ reports its native unhealthy state without keys, NET_ADMIN or privileged
 network workarounds. That is not acceptance of a real VPN connection.
 
 PRs never publish. After exact-head PR checks and merge, explicitly dispatch
-`maintained-go-build.yaml` on master with `publish=true`. Each accepted local
+`maintained-go-build.yaml` on master with `publish=true`. Select `application`
+to publish just one image when only its runtime changed. Each accepted local
 artifact is pushed without rebuilding, pulled by immutable digest and its
 actual ELF checked again. Evidence artifacts include immutable amd64 image
 values, source revisions, compiler output and bounded behavior results.

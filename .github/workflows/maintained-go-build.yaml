@@ -9,6 +9,11 @@ on:
       - '.github/workflows/maintained-go-build.yaml'
   workflow_dispatch:
     inputs:
+      application:
+        description: Select the image to build and optionally publish
+        type: choice
+        options: [both, gluetun, stash]
+        default: both
       publish:
         description: Publish approved same-version derivatives after native acceptance
         type: boolean
@@ -25,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [gluetun, stash]
+        app: ${{ fromJSON(inputs.application == 'stash' && '["stash"]' || inputs.application == 'gluetun' && '["gluetun"]' || '["gluetun","stash"]') }}
     permissions:
       contents: read
       packages: write

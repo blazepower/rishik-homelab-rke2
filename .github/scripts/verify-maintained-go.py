@@ -111,6 +111,7 @@ def proof_binary(image, app, scratch, builder):
         assert source["binary_sha256"] == hashlib.sha256((scratch / "application.elf").read_bytes()).hexdigest()
         assert "CGO_ENABLED=" + ("1" if source["app"] == "stash" else "0") in info
         if source["app"] == "stash":
+            assert source["runtime_packages"] == app["runtime_packages"], "Stash runtime lock mismatch"
             assert "vcs.revision=" + app["revision"] in info
             assert "-buildmode=pie" in info
             assert "-tags=sqlite_stat4,sqlite_math_functions,sqlite_omit_load_extension,osusergo,netgo" in info
@@ -138,6 +139,15 @@ def apk_inventory(image, scratch, name):
         return packages
     finally:
         docker("rm", container)
+
+
+def verify_runtime_packages(before, after, packages):
+    assert packages and set(packages) <= after.keys(), "Declared runtime package absent"
+    assert before.keys() == after.keys(), "Undeclared runtime package addition/removal"
+    for name in before:
+        expected = {**before[name], "version": packages[name]} if name in packages else before[name]
+        assert after[name] == expected, (name, "Undeclared runtime package change")
+    return {name: {"before": before[name], "after": after[name]} for name in packages}
 
 
 def native_gluetun(image, app):
@@ -250,7 +260,7 @@ def main():
         shutil.copyfile(BUILD / "build.py", scratch / "build.py")
         shutil.copyfile(BUILD / "generate.py", scratch / "generate.py")
         security = app.get("security")
-        packages = security["runtime_packages"] if security else {}
+        packages = security["runtime_packages"] if security else app["runtime_packages"]
         if security:
             filename = security["patch"]["file"]
             assert Path(filename).name == filename
@@ -275,17 +285,10 @@ def main():
         report["accepted_runtime_identity"] = runtime_identity(actual)
         report["vendor_layers_preserved"] = len(inherited)
         report["binary"] = proof_binary(tag, app, scratch, lock["builder"])
-        if packages:
-            before = apk_inventory(app["vendor"], scratch, "vendor")
-            after = apk_inventory(tag, scratch, "actual")
-            assert before.keys() == after.keys(), "Undeclared runtime package addition/removal"
-            for name in before:
-                expected = {**before[name], "version": packages[name]} if name in packages else before[name]
-                assert after[name] == expected, (name, "Undeclared runtime package change")
-            assert set(packages) <= after.keys(), "Declared runtime package absent"
-            report["runtime_package_overlay"] = {
-                name: {"before": before[name], "after": after[name]} for name in packages
-            }
+        report["runtime_package_overlay"] = verify_runtime_packages(
+            apk_inventory(app["vendor"], scratch, "vendor"),
+            apk_inventory(tag, scratch, "actual"), packages,
+        )
         if args.app == "stash":
             report["vendor_native"] = native_stash(app["vendor"], app, expected_version, scratch, baseline=True)
             report["native"] = native_stash(tag, app, expected_version, scratch)

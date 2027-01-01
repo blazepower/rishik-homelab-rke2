@@ -119,6 +119,22 @@ class RuntimeIdentityTest(unittest.TestCase):
 
 
 class SecurityOverlayTest(unittest.TestCase):
+    def test_runtime_only_overlay_requires_exact_inventory_and_architecture(self):
+        original = {"version": "1-r0", "architecture": "x86_64"}
+        fixed = {**original, "version": "2-r0"}
+        before = {"glib": original, "other": original}
+        expected = {**before, "glib": fixed}
+        pins = {"glib": "2-r0"}
+        self.assertEqual(module.verify_runtime_packages(before, expected, pins),
+                         {"glib": {"before": original, "after": fixed}})
+        for actual in (before, {"glib": fixed}, {**expected, "other": fixed},
+                       {**expected, "added": original},
+                       {**expected, "glib": {**fixed, "architecture": "aarch64"}}):
+            with self.subTest(actual=actual), self.assertRaises(AssertionError):
+                module.verify_runtime_packages(before, actual, pins)
+        with self.assertRaises(AssertionError):
+            module.verify_runtime_packages(before, before, {})
+
     def fixture(self):
         patch = b"synthetic module patch"
         security = {"patch": {"sha256": hashlib.sha256(patch).hexdigest(),
