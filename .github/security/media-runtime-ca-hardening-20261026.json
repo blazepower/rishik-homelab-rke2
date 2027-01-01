@@ -77,8 +77,8 @@
       "native_runtime": ".NET 8.0.27; stock native OpenSSL library; no Python/OpenSSL CLI"
     },
     "sabnzbd": {
-      "index": "lscr.io/linuxserver/sabnzbd@sha256:3ac1c9ea03bafa2588dd8acdcb809857bae305e71d2d90e11d689c78076a9c01",
-      "amd64": "lscr.io/linuxserver/sabnzbd@sha256:93e23ba7dd20c4a00da1bdeb9adf9d622890a11caed4f5468892f48eef7b0c0c",
+      "index": "lscr.io/linuxserver/sabnzbd@sha256:b41d0e9402e150fe9f913cb5a69888655df6722444a4dd9fbfe44f60c24db077",
+      "amd64": "lscr.io/linuxserver/sabnzbd@sha256:c93d8c81e4b194d76b716fe5e5fe2fd06ff6222b96e07b05466d2e99cf53132c",
       "python": "3.14",
       "certifi_packages": [
         "/lsiopy/lib/python3.14/site-packages/certifi",

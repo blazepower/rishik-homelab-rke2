@@ -109,16 +109,18 @@
       "coverage": "Historical live fields refer to ls1. The ls11 amd64 registry export had 119 inspected public stores, no blocked keys, Brotli 1.2.1-r0 and all 525 app/sonarr/bin files identical to ls1. Native/embedded runtime trust and end-to-end chain rejection are not certified."
     },
     "sabnzbd": {
-      "gitops_image": "lscr.io/linuxserver/sabnzbd:5.1.3-ls278@sha256:3ac1c9ea03bafa2588dd8acdcb809857bae305e71d2d90e11d689c78076a9c01",
+      "gitops_image": "lscr.io/linuxserver/sabnzbd:5.1.3-ls285@sha256:b41d0e9402e150fe9f913cb5a69888655df6722444a4dd9fbfe44f60c24db077",
       "live_imageID": "lscr.io/linuxserver/sabnzbd@sha256:3ac1c9ea03bafa2588dd8acdcb809857bae305e71d2d90e11d689c78076a9c01",
-      "selected_amd64": "lscr.io/linuxserver/sabnzbd@sha256:93e23ba7dd20c4a00da1bdeb9adf9d622890a11caed4f5468892f48eef7b0c0c",
-      "selected_created": "2026-10-22T04:47:18.728160578Z",
+      "previous_amd64": "lscr.io/linuxserver/sabnzbd@sha256:93e23ba7dd20c4a00da1bdeb9adf9d622890a11caed4f5468892f48eef7b0c0c",
+      "previous_created": "2026-10-22T04:47:18.728160578Z",
+      "selected_amd64": "lscr.io/linuxserver/sabnzbd@sha256:c93d8c81e4b194d76b716fe5e5fe2fd06ff6222b96e07b05466d2e99cf53132c",
+      "selected_created": "2026-12-10T14:32:34.443276559Z",
       "selected_pem_status": "DENIED",
       "selected_denied": ["lsiopy/lib/python3.14/site-packages/certifi/cacert.pem"],
       "selected_uninspected_stores": [],
       "selected_system_bundle_paths": ["etc/ssl/cert.pem", "etc/ssl/certs/ca-certificates.crt"],
       "remediation": "BLOCKED",
-      "blocker": "Newest observed stable 5.1.3-ls278 has clear OS roots but application certifi still contains the denied root. Unstable 5.2 beta/nightly builds are not verified compatible replacements.",
+      "blocker": "The 5.1.3-ls285 factory certifi still contains the denied root. Retain the read-only runtime CA overlay for both codec-config and the application.",
       "live_runtime": {
         "openssl": "OpenSSL 3.5.9 29 Sep 2026",
         "default_context": {"root_count": 118, "denied_key_present": false},
@@ -129,7 +131,7 @@
         },
         "additional_mutable_surface": "Existing pinned universal-package-install mod installs ffmpeg on startup from Alpine repositories. No mod, package or startup behavior changed."
       },
-      "coverage": "Actual public PEM reads and Python native/context root enumeration; no application chain rejection or broader embedded-runtime certification."
+      "coverage": "Historical live fields refer to ls278. The ls285 amd64 export had 121 public stores, one denied copy in certifi, Brotli 1.2.1-r0 and all 561 app files identical to ls278. This is not runtime or chain rejection certification."
     }
   },
   "rollout_gates": [
