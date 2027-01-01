@@ -694,6 +694,20 @@ class MediaSabBootstrapHarnessTests(unittest.TestCase):
                          ["architecture_query", "ffmpeg_install", "bootstrap_curl_jq", "other", "architecture_query"])
         self.assertNotIn(b"unsupported-public-fixture", (directory / "apk-operations.jsonl").read_bytes())
 
+    def test_bazarr_limits_do_not_allow_other_environment_entries(self):
+        for app, name, value in (
+            ("bazarr", "DYNACONF_GENERAL__CONCURRENT_JOBS", "4"),
+            ("bazarr", "DYNACONF_GENERAL__MULTITHREADING", "true"),
+            ("bazarr", "DYNACONF_OTHER", "false"),
+            ("prowlarr", "DYNACONF_GENERAL__CONCURRENT_JOBS", "2"),
+            ("sabnzbd", "DYNACONF_GENERAL__MULTITHREADING", "false"),
+        ):
+            manifest = values(app)
+            manifest["controllers"][app]["containers"]["app"]["env"] = [{"name": name, "value": value}]
+            with self.subTest(app=app, name=name), mock.patch.dict(globals(), {"values": lambda _: manifest}):
+                with self.assertRaisesRegex(ValueError, "Unexpected environment entry"):
+                    public_environment(app)
+
     def test_only_explicitly_authorized_sab_main_gets_disposable_network(self):
         for app in APPS:
             for allowed in (False, True):

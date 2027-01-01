@@ -79,6 +79,8 @@ Configured via ConfigMap:
 - `PUID=1000` - User ID for file permissions
 - `PGID=1000` - Group ID for file permissions
 - `TZ=America/Los_Angeles` - Timezone for scheduling
+
+Set directly in the HelmRelease:
 - `DYNACONF_GENERAL__CONCURRENT_JOBS=2` - Job queue concurrency
 - `DYNACONF_GENERAL__MULTITHREADING=false` - Sequential provider queries
 
