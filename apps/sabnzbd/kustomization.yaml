@@ -6,6 +6,7 @@ resources:
   - ca-guard
   - configmap.yaml
   - codec-guard.yaml
+  - networkpolicy.yaml
   - pvc.yaml
   - helmrelease.yaml
   - ingress.yaml

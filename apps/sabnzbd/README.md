@@ -261,6 +261,12 @@ Extension list based on:
 
 - **HTTPS**: `https://sabnzbd.homelab` (via Traefik ingress with TLS)
 
+The ingress NetworkPolicy allows TCP 8080 from the kube-system Traefik
+controller and the Sonarr, Radarr and Bookshelf pods in `media`. These clients
+use `sabnzbd.media.svc.cluster.local`. The Tailscale ingress remains defined
+but its proxy is not admitted. Do not open that route without an access review:
+the current UI has no native login. Egress is unchanged.
+
 ## Port Forwarding (for debugging)
 
 To access SABnzbd directly via port forwarding:
@@ -275,6 +281,7 @@ Then access at: `http://localhost:8080`
 - `pvc.yaml` - 1Gi Longhorn PVC for config storage
 - `configmap.yaml` - Environment variables (PUID, PGID, TZ)
 - `ingress.yaml` - Traefik ingress for sabnzbd.homelab
+- `networkpolicy.yaml` - Restrict incoming traffic to the LAN proxy and active download clients
 - `certificate.yaml` - TLS certificate via cert-manager
 - `kustomization.yaml` - Kustomize configuration
 
