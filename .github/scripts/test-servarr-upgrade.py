@@ -74,8 +74,9 @@ if sys.argv[2] == "seed":
     db.execute("INSERT INTO Tags (Label) VALUES ('upgrade-canary')")
     if sys.argv[1] == "radarr":
         media = {"audioLanguages": ["eng", "fra"], "subtitles": ["spa"], "audioChannels": 6}
-        db.execute("INSERT INTO MovieFiles (MovieId, RelativePath, Quality, Size, DateAdded, Languages, MediaInfo) "
-                   "VALUES (1, 'fixture.mkv', '{}', 1024, CURRENT_TIMESTAMP, '[]', ?)", (json.dumps(media),))
+        db.execute("INSERT INTO MovieFiles (MovieId, RelativePath, Quality, Size, DateAdded, Languages, "
+                   "IndexerFlags, MediaInfo) VALUES (1, 'fixture.mkv', '{}', 1024, CURRENT_TIMESTAMP, '[]', 0, ?)",
+                   (json.dumps(media),))
     db.commit()
 elif sys.argv[1] == "radarr":
     info = json.loads(db.execute("SELECT MediaInfo FROM MovieFiles WHERE RelativePath='fixture.mkv'").fetchone()[0])
@@ -100,4 +101,4 @@ db.close()
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    unittest.main(verbosity=2, failfast=True)
