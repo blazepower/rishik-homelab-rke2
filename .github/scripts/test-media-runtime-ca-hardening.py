@@ -1467,13 +1467,18 @@ class MediaRealVendorTests(unittest.TestCase):
                         disconnect_bootstrap_network(name, network)
                         print("\nSAB bootstrap accepted before offline trust checks: " + json.dumps(bootstrap))
                     if app == "sabnzbd":
+                        # The disposable /config starts with 5.2's empty URL base, not the existing PVC's /sabnzbd.
                         subprocess.run([
                             "docker", "exec", name, "python3", "-B", "-c",
-                            "import json, urllib.request; from importlib.metadata import version; "
+                            "from importlib.metadata import version; "
                             "from importlib.util import find_spec; "
                             "assert version('PyJWT') == '2.15.1' and version('certifi') == '2026.11.20'; "
-                            "assert find_spec('orjson') is None; "
-                            "url = 'http://127.0.0.1:8080/sabnzbd/api?mode=version&output=json'; "
+                            "assert find_spec('orjson') is None",
+                        ], check=True, capture_output=True, timeout=30)
+                        subprocess.run([
+                            "docker", "exec", name, "python3", "-B", "-c",
+                            "import json, urllib.request; "
+                            "url = 'http://127.0.0.1:8080/api?mode=version&output=json'; "
                             "assert json.load(urllib.request.urlopen(url, timeout=5))['version'] == '5.2.1'",
                         ], check=True, capture_output=True, timeout=30)
                     for path in guard.TREES + guard.PACKAGES[app]:
