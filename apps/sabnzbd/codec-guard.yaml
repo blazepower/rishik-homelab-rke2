@@ -2,7 +2,7 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: sabnzbd-codec-guard-v2
+  name: sabnzbd-codec-guard-v3
   namespace: media
 data:
   codec-guard.py: |
@@ -193,10 +193,12 @@ data:
     SCRIPT = "codec-guard.py"
     # Canal restricts the actual peers by namespace and pod labels before SAB sees them.
     WORKER_PODS = ["10.42.1.0/24", "10.42.2.0/24"]
+    PREVIOUS_LOCAL_RANGES = ["192.168.1.0/24", *WORKER_PODS]
     MISC = {
         "verify_xff_header": "1",
         "xff_trusted_hosts": WORKER_PODS,
-        "local_ranges": ["192.168.1.0/24", *WORKER_PODS],
+        # Traefik sees the controller's Flannel source for LAN traffic routed across nodes.
+        "local_ranges": [*PREVIOUS_LOCAL_RANGES, "10.42.0.0/32"],
         "script_dir": SCRIPT_DIR,
         "script_can_fail": "1",
         # Disable legacy migration and automatic history removal for the pilot.
@@ -225,9 +227,10 @@ data:
         hosts = misc.get("host_whitelist")
         if misc.get("inet_exposure") != "0" or not isinstance(hosts, list) or "sabnzbd.homelab" not in hosts:
             raise ConfigError("expected local-only access and the LAN hostname")
-        for key in ("local_ranges", "xff_trusted_hosts"):
-            if misc.get(key, []) not in ([], MISC[key]):
-                raise ConfigError("custom access ranges require manual review")
+        if misc.get("local_ranges", []) not in ([], PREVIOUS_LOCAL_RANGES, MISC["local_ranges"]):
+            raise ConfigError("custom local ranges require manual review")
+        if misc.get("xff_trusted_hosts", []) not in ([], WORKER_PODS):
+            raise ConfigError("custom proxy ranges require manual review")
         if "tv" not in categories or "*" not in categories:
             raise ConfigError("existing tv/default categories required")
         if misc.get("script_dir", "") not in ("", SCRIPT_DIR):

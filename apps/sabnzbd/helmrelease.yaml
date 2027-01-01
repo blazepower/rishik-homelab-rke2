@@ -200,7 +200,7 @@ spec:
                 readOnly: true
       codec-guard:
         type: configMap
-        name: sabnzbd-codec-guard-v2
+        name: sabnzbd-codec-guard-v3
         defaultMode: 0555
         items:
           - key: codec-guard.py

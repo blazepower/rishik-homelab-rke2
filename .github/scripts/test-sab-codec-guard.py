@@ -263,7 +263,7 @@ class ConfigTests(Fixture):
         self.assertEqual(misc["inet_exposure"], "0")
         self.assertEqual(misc["host_whitelist"], ["sabnzbd.homelab", "existing.example"])
         self.assertEqual(misc["xff_trusted_hosts"], ["10.42.1.0/24", "10.42.2.0/24"])
-        self.assertEqual(misc["local_ranges"], ["192.168.1.0/24", "10.42.1.0/24", "10.42.2.0/24"])
+        self.assertEqual(misc["local_ranges"], ["192.168.1.0/24", "10.42.1.0/24", "10.42.2.0/24", "10.42.0.0/32"])
         for old, new in (
             ("inet_exposure = 0", "inet_exposure = 4"),
             ("sabnzbd.homelab", "other.example"),
@@ -275,6 +275,16 @@ class ConfigTests(Fixture):
             with self.subTest(new=new), self.assertRaises(config.ConfigError):
                 config.reconcile(self.ini)
             self.assertEqual(self.ini.read_text(), content)
+
+    def test_existing_proxy_config_adds_only_the_flannel_client_address(self):
+        config.reconcile(self.ini)
+        before = config.load(self.ini)
+        before["misc"]["local_ranges"] = ["192.168.1.0/24", "10.42.1.0/24", "10.42.2.0/24"]
+        before.write()
+        config.reconcile(self.ini)
+        expected = before.dict()
+        expected["misc"]["local_ranges"].append("10.42.0.0/32")
+        self.assertEqual(config.load(self.ini).dict(), expected)
 
     def test_forwarded_headers_require_restricted_ingress(self):
         directory = ROOT / "apps" / "sabnzbd"
