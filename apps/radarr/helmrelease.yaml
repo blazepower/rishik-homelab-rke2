@@ -24,8 +24,8 @@ spec:
     timeout: 15m
   upgrade:
     remediation:
-      retries: 1
-      strategy: uninstall
+      retries: 0
+      remediateLastFailure: false
     timeout: 15m
   values:
     controllers:
@@ -38,8 +38,18 @@ spec:
           app:
             image:
               repository: lscr.io/linuxserver/radarr
-              # Same application version; vendor CA rebuild, audited amd64 child manifest.
-              tag: "6.4.4.10685-ls324@sha256:41fdc1672209c2ef31c5260015ec8b96e3c75513e60a667eb052e1ff54b4cfa9"
+              tag: "7.1.2.11103-ls333@sha256:3b3f67be4ea9fb709e31e00994e793cf1ae920f4ff694c50e982375333783ce1"
+            probes:
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /ping
+                    port: 7878
+                  periodSeconds: 10
+                  timeoutSeconds: 5
+                  failureThreshold: 3
             env:
               - name: PUID
                 valueFrom:

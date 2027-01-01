@@ -11,12 +11,12 @@ This deployment uses the [bjw-s app-template Helm chart](https://github.com/bjw-
 | Setting | Value |
 |---------|-------|
 | **Namespace** | `media` |
-| **Node** | `rishik-worker1` (pinned via nodeSelector) |
+| **Node** | Scheduled on an eligible worker |
 | **Storage Class** | `longhorn` |
 | **Config PVC Size** | 1Gi |
 | **User/Group** | PUID=1000, PGID=1000 |
 | **Timezone** | America/Los_Angeles |
-| **Media Mount** | `/media/rishik/Expansion` → `/media` (hostPath) |
+| **Media Mount** | `media-root` PVC at `/media/Movies` and `/media/torrents` |
 | **Service Type** | ClusterIP (internal only) |
 | **Ingress** | `radarr.homelab` |
 | **Port** | 7878 |
@@ -60,16 +60,20 @@ Radarr automates the management of movies:
 
 ## Directory Structure
 
-- `/media/downloads/complete/movies/` - Completed movie downloads
-- `/media/downloads/incomplete/` - In-progress downloads
+- `/media/Movies` - `movies` subdirectory of `media-root`
+- `/media/torrents` - `downloads/torrents` subdirectory of `media-root`
 
 ## Migration
 
-Configuration should be restored from backup to maintain:
-- Movie library
-- Quality profiles
-- Download client settings
-- Indexer connections (via Prowlarr)
+Radarr 7 applies SQLite migration 243 to the existing movie file audio and
+subtitle metadata. Before upgrading, verify the database, a fresh Longhorn
+snapshot and completed backup of `radarr-config`. Start only when idle.
+`Recreate` keeps one writer and `/ping` gates readiness.
+
+Compare movie, file and media-info counts, quality profiles, download clients,
+indexers and both media mounts with the pre-upgrade baseline. If migration
+fails, stop the writer and restore the pre-upgrade config to a separate volume
+before reverting the image. Never start Radarr 6 against the migrated database.
 
 ## Environment Variables
 

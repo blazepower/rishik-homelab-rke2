@@ -66,13 +66,23 @@ class ServarrUpgrade(unittest.TestCase):
                     docker("rm", "-fv", container)
                 docker("run", "--rm", "--network=none", "--read-only", "--user=1000:1000",
                        "--cap-drop=ALL", "-v", volume + ":/config", helper, "python3", "-B", "-c", """
-import sqlite3, sys
+import json, sqlite3, sys
 db = sqlite3.connect("file:/config/" + sys.argv[1] + ".db?mode=rw", uri=True)
 if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
     raise RuntimeError("SQLite integrity failure")
 if sys.argv[2] == "seed":
     db.execute("INSERT INTO Tags (Label) VALUES ('upgrade-canary')")
+    if sys.argv[1] == "radarr":
+        media = {"audioLanguages": ["eng", "fra"], "subtitles": ["spa"], "audioChannels": 6}
+        db.execute("INSERT INTO MovieFiles (MovieId, RelativePath, Quality, Size, DateAdded, Languages, MediaInfo) "
+                   "VALUES (1, 'fixture.mkv', '{}', 1024, CURRENT_TIMESTAMP, '[]', ?)", (json.dumps(media),))
     db.commit()
+elif sys.argv[1] == "radarr":
+    info = json.loads(db.execute("SELECT MediaInfo FROM MovieFiles WHERE RelativePath='fixture.mkv'").fetchone()[0])
+    if ([s["language"] for s in info["audioStreams"]] != ["eng", "fra"]
+            or info["audioStreams"][0]["channels"] != 6
+            or [s["language"] for s in info["subtitleStreams"]] != ["spa"]):
+        raise RuntimeError("Movie stream metadata not preserved")
 if db.execute("SELECT count(*) FROM Tags WHERE Label='upgrade-canary'").fetchone() != (1,):
     raise RuntimeError("Existing tag not preserved")
 db.close()
@@ -82,6 +92,11 @@ db.close()
         self.rehearse("prowlarr", "lscr.io/linuxserver/prowlarr:2.6.5.5623-ls165@sha256:"
                       "b3b00047ed20f6ce2b16780145cb6a0acb51c9e28ea6aa6f5dcd33c7034f1797",
                       9696, "v1", 44, 44)
+
+    def test_radarr(self):
+        self.rehearse("radarr", "lscr.io/linuxserver/radarr:6.4.4.10685-ls324@sha256:"
+                      "41fdc1672209c2ef31c5260015ec8b96e3c75513e60a667eb052e1ff54b4cfa9",
+                      7878, "v3", 242, 243)
 
 
 if __name__ == "__main__":

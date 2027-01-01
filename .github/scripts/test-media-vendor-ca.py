@@ -113,11 +113,11 @@ class MediaVendorPinTests(unittest.TestCase):
             self.assertRegex(entry["selected_amd64"], r"^lscr\.io/linuxserver/" + app + r"@sha256:[0-9a-f]{64}$")
             self.assertIn("runtime", entry["coverage"].lower())
 
-    def test_radarr_is_a_same_application_version_vendor_rebuild(self):
+    def test_radarr_upgrade_preserves_single_writer_and_media_mounts(self):
         values = release("radarr")
         controller = values["controllers"]["radarr"]
         image = controller["containers"]["app"]["image"]
-        self.assertRegex(image["tag"], r"^6\.4\.4\.10685-ls324@sha256:[0-9a-f]{64}$")
+        self.assertRegex(image["tag"], r"^7\.1\.2\.11103-ls333@sha256:[0-9a-f]{64}$")
         self.assertEqual(controller["strategy"], "Recreate")
         self.assertEqual(values["persistence"]["config"]["existingClaim"], "radarr-config")
         self.assertEqual(values["persistence"]["media"]["existingClaim"], "media-root")
