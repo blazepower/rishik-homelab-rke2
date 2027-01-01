@@ -105,9 +105,13 @@ def http_endpoint_ready(probe):
 def public_environment(app):
     entries = values(app)["controllers"][app]["containers"]["app"]["env"]
     config = yaml.safe_load((ROOT / "apps" / app / "configmap.yaml").read_text())
+    bazarr_limits = {"DYNACONF_GENERAL__CONCURRENT_JOBS": "2", "DYNACONF_GENERAL__MULTITHREADING": "false"}
     result = {}
     for entry in entries:
         name = entry["name"]
+        if app == "bazarr" and name in bazarr_limits and entry.get("value") == bazarr_limits[name]:
+            result[name] = entry["value"]
+            continue
         if name not in ("PUID", "PGID", "TZ", "DOCKER_MODS", "DOCKER_MODS_FORCE_REGISTRY", "INSTALL_PACKAGES"):
             raise ValueError("Unexpected environment entry; do not capture arbitrary app environment")
         if "value" in entry:
@@ -705,6 +709,10 @@ class MediaSabBootstrapHarnessTests(unittest.TestCase):
                 observed = dict(command[i + 1].split("=", 1) for i, value in enumerate(command) if value == "--env")
                 for key in ("PUID", "PGID", "TZ"):
                     self.assertEqual(observed[key], public_environment(app)[key])
+                if app == "bazarr":
+                    self.assertEqual(observed["DYNACONF_GENERAL__CONCURRENT_JOBS"], "2")
+                    self.assertEqual(observed["DYNACONF_GENERAL__MULTITHREADING"], "false")
+                    self.assertEqual(command[command.index("--memory") + 1], "1610612736")
                 self.assertEqual("DOCKER_MODS" in observed, app == "sabnzbd" and allowed)
                 self.assertEqual("DOCKER_MODS_FORCE_REGISTRY" in observed, app == "sabnzbd" and allowed)
                 self.assertEqual("INSTALL_PACKAGES" in observed, app == "sabnzbd" and allowed)
@@ -1430,6 +1438,14 @@ class MediaRealVendorTests(unittest.TestCase):
                             break
                         time.sleep(2)
                     self.assertTrue(ready, app + " original /init did not reach an HTTP/auth endpoint")
+                    if app == "bazarr":
+                        subprocess.run([
+                            "docker", "exec", name, "python3", "-B", "-c",
+                            "import sys; sys.path.insert(0, '/app/bazarr/bin/libs'); "
+                            "from dynaconf import Dynaconf; "
+                            "cfg = Dynaconf(settings_file='/config/config/config.yaml', core_loaders=['YAML']); "
+                            "assert cfg.general.concurrent_jobs == 2 and cfg.general.multithreading is False",
+                        ], check=True, capture_output=True, timeout=30)
                     if allow_network:
                         bootstrap = verify_sab_bootstrap(name, mod, observers)
                         disconnect_bootstrap_network(name, network)

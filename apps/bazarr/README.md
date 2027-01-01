@@ -26,7 +26,14 @@ This deployment uses the [bjw-s app-template Helm chart](https://github.com/bjw-
 
 | Component | CPU Request | CPU Limit | Memory Request | Memory Limit |
 |-----------|-------------|-----------|----------------|--------------|
-| Bazarr | 100m | 1000m (1 core) | 256Mi | 1Gi |
+| Bazarr | 100m | 1000m (1 core) | 256Mi | 1536Mi |
+
+Bazarr hit its previous 1Gi container limit during repeated subtitle search
+windows. The HelmRelease limits the job queue to two concurrent jobs and
+queries providers sequentially within each search. These Dynaconf overrides
+take precedence over the corresponding UI settings. Searches may take longer.
+Check `memory.peak` and `memory.events` in the app's cgroup after scheduled
+searches; periodic working-set samples missed the short spikes.
 
 ## Access
 
@@ -72,6 +79,8 @@ Configured via ConfigMap:
 - `PUID=1000` - User ID for file permissions
 - `PGID=1000` - Group ID for file permissions
 - `TZ=America/Los_Angeles` - Timezone for scheduling
+- `DYNACONF_GENERAL__CONCURRENT_JOBS=2` - Job queue concurrency
+- `DYNACONF_GENERAL__MULTITHREADING=false` - Sequential provider queries
 
 ## Integration
 

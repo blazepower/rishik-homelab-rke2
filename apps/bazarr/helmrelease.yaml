@@ -62,6 +62,10 @@ spec:
               repository: lscr.io/linuxserver/bazarr
               tag: "v1.6.2-ls376@sha256:0cefde35456b7091f6431186d125f70b979584f1761b88e06656384a8e53fada"
             env:
+              - name: DYNACONF_GENERAL__CONCURRENT_JOBS
+                value: "2"
+              - name: DYNACONF_GENERAL__MULTITHREADING
+                value: "false"
               - name: PUID
                 valueFrom:
                   configMapKeyRef:
@@ -83,7 +87,7 @@ spec:
                 memory: "256Mi"
               limits:
                 cpu: "1000m"
-                memory: "1Gi"
+                memory: "1536Mi"
 
     service:
       app:
