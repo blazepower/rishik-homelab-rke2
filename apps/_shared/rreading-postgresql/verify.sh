@@ -12,15 +12,22 @@ cleanup() {
   if [[ -n "$volume" ]]; then docker volume rm "$volume" >/dev/null; fi
   docker network rm "$network" >/dev/null
 }
+expect() {
+  if [[ "$2" != "$3" ]]; then
+    printf '%s: expected %s, got %s\n' "$1" "$2" "$3" >&2
+    exit 1
+  fi
+  printf '%s: %s\n' "$1" "$3"
+}
 
 docker pull --platform linux/amd64 "$previous"
-test "$(docker image inspect -f '{{.Config.User}} {{len .RootFS.Layers}}' "$candidate")" = '999:999 1'
+expect 'Image user and layer count' '999:999 1' "$(docker image inspect -f '{{.Config.User}} {{len .RootFS.Layers}}' "$candidate")"
 docker run --rm --network none "$candidate" sh -ec '
   for f in /usr/local/bin/gosu /usr/local/bin/su-exec; do
-    test ! -e "$f" && test ! -L "$f" || exit 1
+    if test -e "$f" || test -L "$f"; then echo "Unexpected helper: $f" >&2; exit 1; fi
   done
-  test -s /usr/lib/libnss_wrapper.so
-  test "$(postgres --version)" = "postgres (PostgreSQL) $PG_VERSION"
+  test -s /usr/lib/libnss_wrapper.so || { echo "Missing nss_wrapper" >&2; exit 1; }
+  test "$(postgres --version)" = "postgres (PostgreSQL) $PG_VERSION" || { postgres --version >&2; exit 1; }
 '
 inventory() {
   docker run --rm --network none "$1" sh -ec '
@@ -43,7 +50,7 @@ sql() {
   docker exec "$container" psql -XAtq -v ON_ERROR_STOP=1 "${db[@]}" -c "$1"
 }
 start() {
-  container=$(docker run -d "${options[@]}" -v "$volume:$mount" "$1")
+  container=$(docker run -d "${options[@]}" "${pvc[@]}" "$1")
   # The temporary init server listens only on the Unix socket.
   for _ in {1..60}; do
     if docker exec "$container" pg_isready -q -h 127.0.0.1 "${db[@]}"; then break; fi
@@ -54,19 +61,20 @@ start() {
     exit 1
   fi
   docker exec "$container" pg_isready "${db[@]}"
+  expect 'PVC UID:GID:mode' 0:999:2775 "$(docker exec "$container" stat -c %u:%g:%a "$mount")"
+  expect 'PGDATA UID:GID:mode' 999:999:700 "$(docker exec "$container" stat -c %u:%g:%a "$mount/pgdata")"
+  expect 'Data major' 16 "$(docker exec "$container" cat "$mount/pgdata/PG_VERSION")"
   docker exec "$container" sh -ec '
-    test "$(stat -c %u:%g:%a /var/lib/postgresql/data)" = 0:999:2775
-    test "$(stat -c %u:%g:%a "$PGDATA")" = 999:999:700
-    test "$(cat "$PGDATA/PG_VERSION")" = 16
-    grep -Fx "host all all all scram-sha-256" "$PGDATA/pg_hba.conf"
+    grep -Fxq "host all all all scram-sha-256" "$PGDATA/pg_hba.conf" || { echo "Missing host SCRAM rule" >&2; exit 1; }
     PGPASSWORD="$POSTGRES_PASSWORD" psql -X -w -h "$(hostname)" -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 1"
   '
-  test "$(sql "SELECT datcollate,datctype,datlocprovider,pg_encoding_to_char(encoding) FROM pg_database WHERE datname=current_database()")" = 'en_US.utf8|en_US.utf8|c|UTF8'
-  test "$(sql 'SELECT extname,extversion FROM pg_extension')" = 'plpgsql|1.0'
+  expect 'Locale and encoding' 'en_US.utf8|en_US.utf8|c|UTF8' \
+    "$(sql "SELECT datcollate,datctype,datlocprovider,pg_encoding_to_char(encoding) FROM pg_database WHERE datname=current_database()")"
+  expect 'Extensions' 'plpgsql|1.0' "$(sql 'SELECT extname,extversion FROM pg_extension')"
 }
 stop() {
   docker stop -t 30 "$container" >/dev/null
-  test "$(docker inspect -f '{{.State.ExitCode}}' "$container")" = 0
+  expect 'Shutdown status' 0 "$(docker inspect -f '{{.State.ExitCode}}' "$container")"
   docker rm "$container" >/dev/null
   container=
 }
@@ -77,9 +85,11 @@ docker run --rm "${options[@]}" --tmpfs "$mount:uid=0,gid=999,mode=2775" \
 for initial in "$previous" "$candidate"; do
   echo "Initializing $initial and reopening with $candidate"
   volume=$(docker volume create)
-  # Model the kubelet's fsGroup ownership on an empty PVC, without running postgres as root.
+  # Disable copy-up on every mount: the first database start still sees an empty volume,
+  # so Docker would otherwise replace the kubelet-style ownership with the image directory's.
+  pvc=(--mount "type=volume,src=$volume,dst=$mount,volume-nocopy")
   docker run --rm --network none --user 0:999 --cap-drop ALL --security-opt no-new-privileges \
-    --mount "type=volume,src=$volume,dst=$mount,volume-nocopy" --entrypoint sh "$candidate" \
+    "${pvc[@]}" --entrypoint sh "$candidate" \
     -ec 'chgrp 999 /var/lib/postgresql/data; chmod 2775 /var/lib/postgresql/data'
   start "$initial"
   sql 'CREATE TABLE fixture (id int PRIMARY KEY); INSERT INTO fixture VALUES (42)'
@@ -87,12 +97,12 @@ for initial in "$previous" "$candidate"; do
   auth=$(docker exec "$container" sha256sum "$mount/pgdata/pg_hba.conf")
   stop
 
-  docker run --rm "${options[@]}" -v "$volume:$mount" "$candidate" docker-ensure-initdb.sh
+  docker run --rm "${options[@]}" "${pvc[@]}" "$candidate" docker-ensure-initdb.sh
   start "$candidate"
-  test "$(sql 'SHOW server_version_num')" = 160016
-  test "$(sql 'SELECT system_identifier FROM pg_control_system()')" = "$cluster"
-  test "$(docker exec "$container" sha256sum "$mount/pgdata/pg_hba.conf")" = "$auth"
-  test "$(sql 'UPDATE fixture SET id=id+1 RETURNING id')" = 43
+  expect 'Server version' 160016 "$(sql 'SHOW server_version_num')"
+  [[ "$(sql 'SELECT system_identifier FROM pg_control_system()')" == "$cluster" ]] || { echo 'Cluster identifier changed' >&2; exit 1; }
+  [[ "$(docker exec "$container" sha256sum "$mount/pgdata/pg_hba.conf")" == "$auth" ]] || { echo 'pg_hba.conf changed' >&2; exit 1; }
+  expect 'Retained row after update' 43 "$(sql 'UPDATE fixture SET id=id+1 RETURNING id')"
   stop
   docker volume rm "$volume" >/dev/null
   volume=
