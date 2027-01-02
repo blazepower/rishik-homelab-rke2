@@ -10,7 +10,8 @@ SETTINGS = {
     "default_settings": 0,
     "auto_convert": 0,
     "kindle_epub_fixer": 0,
-    "kindle_epub_fixer_aggressive": 0,
+    "hold_new_books": 0,
+    "cwa_update_notifications": 0,
     "auto_metadata_enforcement": 0,
     "auto_metadata_fetch_enabled": 0,
     "auto_metadata_smart_application": 0,
@@ -33,14 +34,21 @@ def configure(config, library, bridge, scripts):
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
         if connection.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
             raise RuntimeError("Library integrity check failed")
+    settings = config / "app.db"
+    if not settings.is_file():
+        raise RuntimeError("Missing existing Calibre-Web configuration")
     for name in ("queue", "state"):
         (bridge / name).mkdir(parents=True, exist_ok=True)
     sys.path.insert(0, str(scripts))
     from cwa_db import CWA_DB
 
     os.environ["CWA_DB_PATH"] = str(config)
-    cwa = CWA_DB()
     try:
+        cwa = CWA_DB()
+    except SystemExit as error:
+        # CWA exits with status zero on a database connection failure.
+        raise RuntimeError("Cannot initialize the CWA settings database") from error
+    with cwa:
         fields = {row[1] for row in cwa.cur.execute("PRAGMA table_info(cwa_settings)")}
         if not set(SETTINGS) <= fields:
             raise RuntimeError("Pinned CWA settings schema changed")
@@ -52,11 +60,6 @@ def configure(config, library, bridge, scripts):
         ).fetchall()
         if actual != [tuple(SETTINGS.values())]:
             raise RuntimeError("Byte-preserving ingest settings were not saved")
-    finally:
-        cwa.con.close()
-    settings = config / "app.db"
-    if not settings.is_file():
-        raise RuntimeError("Missing existing Calibre-Web configuration")
     with closing(sqlite3.connect(settings)) as connection:
         users = connection.execute("SELECT COUNT(*) FROM user").fetchone()[0]
         connection.execute(

@@ -22,8 +22,11 @@ exact pinned image's public certifi package, removing only the eleven-policy
 SPKIs and preserving every other certificate and the original Python modules.
 The entire package is mounted read-only, rather than redirecting only Requests
 or replacing just one writable file. The existing library bootstrap remains
-first; a failed hardening initializer prevents the unmodified vendor `/init`
-from starting. The guard has no mounts of user configuration or library PVCs.
+first; a failed hardening initializer prevents the unmodified vendor
+`/usr/local/bin/cwa-entrypoint` from starting. CWA v5 keeps application certifi
+under `/lsiopy` but ships pip only in the system Python under `/usr/local`.
+Both packages and the native OpenSSL bundle/hashed directory retain read-only
+overlays. The guard has no mounts of user configuration or library PVCs.
 No custom init hook, runtime package installation, or user trust-store rewrite
 is introduced. A vendor image refresh must revalidate and update the package
 fingerprints; an unknown package intentionally blocks startup.
@@ -124,12 +127,12 @@ Radarr is the first separately authorized serial activation, using the already
 audited same-application-version vendor rebuild. Verify its actual running image,
 public trust stores, authentication and storage before activating another release.
 
-Calibre is separately authorized after storage-owner clearance as CWA v4.0.8.
+Calibre's earlier authorization after storage-owner clearance was for CWA v4.0.8.
 Its migration preserves the existing library/accounts and OPDS URLs. The pinned
 CWA certifi, pip-certifi, native OpenSSL bundle/hashed-directory overlays and
 vendor startup are audited in `apps/calibre-web/harden-certifi.py`; isolated
 native ingestion and unchanged OPDS bytes were verified, and CI 41180623130
-passed. The historical stock-image report is not CWA live-clearance evidence.
+passed. Neither that run nor the historical stock-image report clears v5.
 Live activation must still verify running trust stores, accounts, library hashes,
 and a new NAS-to-OPDS import. See the Calibre acquisition-bridge procedure.
 

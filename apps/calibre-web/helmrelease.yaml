@@ -39,7 +39,7 @@ spec:
           harden-certifi:
             image:
               repository: docker.io/crocodilestick/calibre-web-automated
-              tag: "v4.0.8@sha256:5e00373854247750cc3e4479b492ae09293ff5e06ed10177f226634d97888679"
+              tag: "v5.0.0@sha256:96b653d693a644ef3d6daae5705b363df7db859ba0cc9c486467ee0c96262dec"
             command: ["python3", "-B", "/ca-hardening/harden-certifi.py"]
             securityContext:
               allowPrivilegeEscalation: false
@@ -60,7 +60,7 @@ spec:
           bootstrap-library:
             image:
               repository: docker.io/crocodilestick/calibre-web-automated
-              tag: "v4.0.8@sha256:5e00373854247750cc3e4479b492ae09293ff5e06ed10177f226634d97888679"
+              tag: "v5.0.0@sha256:96b653d693a644ef3d6daae5705b363df7db859ba0cc9c486467ee0c96262dec"
             command: ["python3", "-c"]
             args:
               - |
@@ -136,7 +136,7 @@ spec:
           configure-ingest:
             image:
               repository: docker.io/crocodilestick/calibre-web-automated
-              tag: "v4.0.8@sha256:5e00373854247750cc3e4479b492ae09293ff5e06ed10177f226634d97888679"
+              tag: "v5.0.0@sha256:96b653d693a644ef3d6daae5705b363df7db859ba0cc9c486467ee0c96262dec"
             command: ["python3", "-B", "/ingest-code/configure-ingest.py"]
             securityContext:
               allowPrivilegeEscalation: false
@@ -159,10 +159,17 @@ spec:
           app:
             image:
               repository: docker.io/crocodilestick/calibre-web-automated
-              tag: "v4.0.8@sha256:5e00373854247750cc3e4479b492ae09293ff5e06ed10177f226634d97888679"
+              tag: "v5.0.0@sha256:96b653d693a644ef3d6daae5705b363df7db859ba0cc9c486467ee0c96262dec"
             env:
+              # Match v4's single web process within the 1Gi limit.
+              - name: CWA_WEB_WORKERS
+                value: "1"
               - name: CWA_WATCH_MODE
                 value: poll
+              - name: CWA_INGEST_DIR
+                value: /cwa-book-ingest
+              - name: CWA_LIBRARY_DIR
+                value: /calibre-library
               - name: PUID
                 valueFrom:
                   configMapKeyRef:
@@ -203,7 +210,7 @@ spec:
           stage-books:
             image:
               repository: docker.io/crocodilestick/calibre-web-automated
-              tag: "v4.0.8@sha256:5e00373854247750cc3e4479b492ae09293ff5e06ed10177f226634d97888679"
+              tag: "v5.0.0@sha256:96b653d693a644ef3d6daae5705b363df7db859ba0cc9c486467ee0c96262dec"
             command: ["python3", "-B", "/ingest-code/stage-books.py"]
             securityContext:
               allowPrivilegeEscalation: false
@@ -289,7 +296,7 @@ spec:
               - path: /etc/ssl/certs
                 subPath: system-certs
                 readOnly: true
-              - path: /lsiopy/lib/python3.13/site-packages/pip/_vendor/certifi
+              - path: /usr/local/lib/python3.13/site-packages/pip/_vendor/certifi
                 subPath: pip-certifi
                 readOnly: true
       config:
