@@ -37,7 +37,7 @@ spec:
           ca-copy:
             image:
               repository: ghcr.io/blazepower/bookshelf-compat
-              tag: "qbittorrent-8d540936e613fdfe3b28ff033ae8d44ea2874197-48701057997-1@sha256:6c2190b658a62210cde833f9986e662c7ca1a7fbe9a8d1bf877b0421c2ce87d0"
+              tag: "qbittorrent-48272791f06547086b433f8a436a1088c6e52581-53232887618-1@sha256:c373773f578705f477c5ede8b3d439ff61ce67fee2369c009bf3d1e3b22a085e"
             command: ["/bin/sh", "/ca-guard/copy-ca-overlay.sh", "bookshelf"]
             securityContext:
               allowPrivilegeEscalation: false
@@ -60,7 +60,7 @@ spec:
           app:
             image:
               repository: ghcr.io/blazepower/bookshelf-compat
-              tag: "qbittorrent-8d540936e613fdfe3b28ff033ae8d44ea2874197-48701057997-1@sha256:6c2190b658a62210cde833f9986e662c7ca1a7fbe9a8d1bf877b0421c2ce87d0"
+              tag: "qbittorrent-48272791f06547086b433f8a436a1088c6e52581-53232887618-1@sha256:c373773f578705f477c5ede8b3d439ff61ce67fee2369c009bf3d1e3b22a085e"
             env:
               - name: PUID
                 valueFrom:
