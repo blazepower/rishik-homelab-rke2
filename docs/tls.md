@@ -146,6 +146,13 @@ the current Sidekiq process registration and fresh heartbeat, not just HTTP.
 Public-store filtering does not certify every .NET, Qt, compiled-Go or custom
 TLS context. Preparation reports and passing CI alone do not prove live safety.
 
+Bookshelf, Seerr, qBittorrent, Gluetun and Syncthing use Prowlarr's pinned
+`python:3.15-alpine` image for the CA filter step. Each `ca-copy` still
+snapshots its own runtime's public roots. Syncthing uses `go-ca-overlay.py`;
+the other four use `ca-overlay.py`. The native and Go acceptance tests bind
+these filters to Prowlarr's `filter_helper` in
+`.github/security/media-runtime-ca-hardening-20261026.json`.
+
 The historical November 5 refresh found the supported RKE2 v1.34 channel at
 `v1.34.12+rke2r1` and `v1.34.13+rke2r1` marked as a prerelease at that time.
 The vendor-image ELF inspection found Gluetun v3 on Go 1.25.11,

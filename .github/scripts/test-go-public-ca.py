@@ -92,6 +92,12 @@ class GoPublicStoreTests(unittest.TestCase):
                 )
                 self.assertNotIn("command", controller["containers"]["app"])
                 if app == "syncthing":
+                    helper = controller["initContainers"]["ca-filter"]
+                    self.assertEqual(native.image(app, "ca-filter"), native.PYTHON_FILTER)
+                    self.assertEqual(helper["command"], ["python3", "-B", "/ca-guard/go-ca-overlay.py"])
+                    self.assertEqual(helper["args"], [
+                        "--root", "/ca-store", "--app", app, "--policy", "/ca-guard/blocked-spkis.sha256",
+                    ])
                     expected_args = SYNCTHING_V2["application_args"] if "public_store_denied_copies" in baseline(app) else [
                         "serve", "--home=/config", "--gui-address=0.0.0.0:8384", "--no-default-folder",
                     ]
