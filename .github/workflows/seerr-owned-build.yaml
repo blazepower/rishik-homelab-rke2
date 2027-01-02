@@ -44,11 +44,20 @@ jobs:
           id="$(docker run -d --network none --cap-drop ALL --security-opt no-new-privileges \
             --tmpfs /app/config:rw,nosuid,nodev,size=128m,uid=1000,gid=1000,mode=0770 "$IMAGE")"
           trap 'docker rm -f "$id" >/dev/null' EXIT
+          # The default status request checks GitHub for updates, which cannot work offline.
           for attempt in {1..60}; do
             if docker exec "$id" node -e '
-              fetch("http://127.0.0.1:5055/api/v1/status", {signal: AbortSignal.timeout(2000)})
-                .then(async r => process.exit(r.ok && (await r.json()).version ? 0 : 1))
-                .catch(() => process.exit(1))'; then
+              fetch("http://127.0.0.1:5055/api/v1/status?checkUpdateAvailable=false", {signal: AbortSignal.timeout(2000)})
+                .then(async r => {
+                  if (r.status !== 200 || (await r.json()).version !== "3.5.2") {
+                    console.error("Unexpected Seerr status or version, HTTP", r.status);
+                    process.exit(1);
+                  }
+                })
+                .catch(e => { console.error("Seerr readiness:", e.cause?.code || e.name); process.exit(1); })'; then
+              uid="$(docker exec "$id" awk '/^Uid:/ {print $3}' /proc/1/status)"
+              echo "Seerr 3.5.2 ready offline; PID 1 effective UID: $uid"
+              test "$uid" = 1000
               exit 0
             fi
             test "$(docker inspect --format '{{.State.Running}}' "$id")" = true
