@@ -1,0 +1,78 @@
+name: Rreading PostgreSQL non-root image
+
+on:
+  pull_request:
+    paths:
+      - apps/_shared/rreading-postgresql/**
+      - .github/workflows/rreading-postgresql-build.yaml
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the tested amd64 image from master (no deployment)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/blazepower/rreading-postgresql:${{ github.sha }}
+
+jobs:
+  acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      image_id: ${{ steps.build.outputs.image_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Build and exercise fresh and existing PostgreSQL 16 volumes
+        id: build
+        working-directory: apps/_shared/rreading-postgresql
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 --network none --tag "$IMAGE" .
+          bash verify.sh "$IMAGE"
+          echo "image_id=$(docker image inspect -f '{{.Id}}' "$IMAGE")" >> "$GITHUB_OUTPUT"
+      - name: Save accepted image
+        if: inputs.publish && github.ref == 'refs/heads/master'
+        run: docker save -o "$RUNNER_TEMP/postgres.tar" "$IMAGE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: inputs.publish && github.ref == 'refs/heads/master'
+        with:
+          name: accepted-postgres
+          path: ${{ runner.temp }}/postgres.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: acceptance
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: accepted-postgres
+          path: ${{ runner.temp }}
+      - name: Push only the accepted image and verify its digest
+        env:
+          ACCEPTED_ID: ${{ needs.acceptance.outputs.image_id }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          docker load -i "$RUNNER_TEMP/postgres.tar"
+          test "$(docker image inspect -f '{{.Id}}' "$IMAGE")" = "$ACCEPTED_ID"
+          trap 'docker logout ghcr.io' EXIT
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE"
+          ref=$(docker image inspect -f '{{index .RepoDigests 0}}' "$IMAGE")
+          [[ "$ref" =~ ^ghcr.io/blazepower/rreading-postgresql@sha256:[0-9a-f]{64}$ ]]
+          docker pull "$ref"
+          test "$(docker image inspect -f '{{.Id}}' "$ref")" = "$ACCEPTED_ID"
+          echo "Accepted: $ref" >> "$GITHUB_STEP_SUMMARY"

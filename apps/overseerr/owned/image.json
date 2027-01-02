@@ -1,0 +1,5 @@
+{
+  "factory_amd64": "ghcr.io/seerr-team/seerr@sha256:ccddd8e5c5b026790b447f4c97937751083227584c793864db218b460def7959",
+  "tag": "v3.5.2-cross-spawn-7.1.2",
+  "declared_imageID": "ghcr.io/blazepower/seerr-owned@sha256:e151a4ff78515ab78ade5059b7072bb894ab0203c3fbb0a16175f4e8cc145500"
+}

@@ -4,6 +4,22 @@ This deployment now runs **[Seerr](https://github.com/seerr-team/seerr)** (`ghcr
 
 The Helm release name, deployment name, PVC (`overseerr-config`), Service, and Ingress hostname are intentionally **kept as `overseerr`** to avoid breaking Flux state, ingress URLs, and dependent apps (Sonarr/Radarr webhooks, Homepage widgets). Rename later if desired.
 
+## Seerr package update
+
+`owned/build.py` appends the SHA-512-verified [cross-spawn 7.1.2 npm release](https://registry.npmjs.org/cross-spawn/7.1.2)
+to the audited Seerr v3.5.2 linux/amd64 image. It replaces both installed packages
+(npm and Seerr), retaining npm's nested `which@2` and pnpm's existing symlinks.
+The `cross-spawn@7.0.6` pnpm directory and upstream lockfile are original build
+metadata; verify the installed package versions, not the directory name.
+No install scripts run and startup needs no downloads.
+
+Run the **Seerr cross-spawn package update** workflow on `master` with `publish`
+enabled to publish the exact archive only after checking the `owned/image.json`
+digest, dependency resolution, child processes and isolated HTTP startup.
+Before promotion, verify anonymous GHCR pulls, pin both `app` and `ca-copy` to
+the same accepted digest and run the native CA checks below. Retire the derivative
+once a vendor stable image supplies both fixes and passes the same checks.
+
 ## SYSTEM CA guard
 
 The HelmRelease is active with `spec.suspend: false`. Stock-image init copies the
