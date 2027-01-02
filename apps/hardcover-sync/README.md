@@ -123,18 +123,22 @@ Hardcover Sync operates as a scheduled CronJob that:
 ### Secret Configuration (via SealedSecret)
 
 Required secrets:
-- `HARDCOVER_API_KEY`: API key for Hardcover.app GraphQL API
+- `HARDCOVER_API_KEY`: full `Bearer <token>` header value, shared with
+  [RReading Glasses](../rreading-glasses/README.md#configuration). Sync can
+  add a missing prefix, but RReading sends this value unchanged.
 - `BOOKSHELF_API_KEY`: API key for Bookshelf
 
 ## Sealing Secrets
 
-To create and seal the credentials:
+For initial setup, use protected files containing only the values (no trailing
+newline). Rotate Hardcover in `media/hardcover-sync-credentials` only, preserving
+`BOOKSHELF_API_KEY`.
 
 ```bash
 kubectl create secret generic hardcover-sync-credentials \
   --namespace=media \
-  --from-literal=HARDCOVER_API_KEY="your-hardcover-api-key" \
-  --from-literal=BOOKSHELF_API_KEY="your-bookshelf-api-key" \
+  --from-file=HARDCOVER_API_KEY=/secure/hardcover-authorization \
+  --from-file=BOOKSHELF_API_KEY=/secure/bookshelf-api-key \
   --dry-run=client -o yaml | \
 kubeseal --format yaml \
   --controller-name=sealed-secrets \
@@ -224,7 +228,7 @@ Status ID 1 represents "Want to Read" in Hardcover.
 
 For each Hardcover work ID, the service calls:
 ```
-GET http://rreading-glasses:8080/works/<hardcover-id>
+GET http://rreading-glasses:8080/work/<hardcover-id>
 ```
 
 This returns enriched metadata including:

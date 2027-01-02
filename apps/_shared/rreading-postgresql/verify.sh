@@ -2,7 +2,7 @@
 set -euo pipefail
 
 candidate=${1:?supply the locally built image}
-previous=postgres:16.15-alpine@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139
+previous=ghcr.io/blazepower/rreading-postgresql@sha256:6f4258315b36b48ad7874a0b4674a0fc9c90a325ce37fe22fa4395f82fc8e228
 mount=/var/lib/postgresql/data
 network="rreading-pg-$$"
 container=
@@ -23,6 +23,9 @@ expect() {
 docker pull --platform linux/amd64 "$previous"
 expect 'Image user and layer count' '999:999 1' "$(docker image inspect -f '{{.Config.User}} {{len .RootFS.Layers}}' "$candidate")"
 docker run --rm --network none "$candidate" sh -ec '
+  for pkg in busybox=1.37.0-r35 busybox-binsh=1.37.0-r35 ssl_client=1.37.0-r35 krb5-libs=1.22.5-r0; do
+    apk info --exists "$pkg" || { echo "Missing required package: $pkg" >&2; exit 1; }
+  done
   for f in /usr/local/bin/gosu /usr/local/bin/su-exec; do
     if test -e "$f" || test -L "$f"; then echo "Unexpected helper: $f" >&2; exit 1; fi
   done

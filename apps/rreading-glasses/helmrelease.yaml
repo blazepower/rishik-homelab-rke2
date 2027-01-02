@@ -61,7 +61,7 @@ spec:
               - name: HARDCOVER_AUTH
                 valueFrom:
                   secretKeyRef:
-                    name: rreading-glasses-credentials
+                    name: hardcover-sync-credentials
                     key: HARDCOVER_API_KEY
             securityContext:
               allowPrivilegeEscalation: false

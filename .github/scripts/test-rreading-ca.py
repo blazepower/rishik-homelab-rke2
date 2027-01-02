@@ -148,6 +148,26 @@ class PublicRootSnapshotTests(unittest.TestCase):
         })
         self.assertEqual(app["securityContext"]["runAsUser"], 1000)
 
+    def test_metadata_shares_only_the_sync_hardcover_key(self):
+        hr = release()
+        app = hr["spec"]["values"]["controllers"]["rreading-glasses"]["containers"]["app"]
+        cron = yaml.safe_load((APP.parent / "hardcover-sync" / "cronjob.yaml").read_text())
+        self.assertEqual(hr["metadata"]["namespace"], cron["metadata"]["namespace"])
+        pod = cron["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+        sync = next(c for c in pod["containers"] if c["name"] == "hardcover-sync")
+        hardcover = next(e for e in sync["env"] if e["name"] == "HARDCOVER_API_KEY")
+        self.assertEqual(hardcover["valueFrom"]["secretKeyRef"], {
+            "name": "hardcover-sync-credentials", "key": "HARDCOVER_API_KEY",
+        })
+        self.assertNotIn("envFrom", app)
+        refs = [e for e in app["env"] if "secretKeyRef" in e.get("valueFrom", {})]
+        self.assertCountEqual(refs, [
+            {"name": "HARDCOVER_AUTH", "valueFrom": hardcover["valueFrom"]},
+            {"name": "POSTGRES_PASSWORD", "valueFrom": {"secretKeyRef": {
+                "name": "rreading-glasses-credentials", "key": "POSTGRES_PASSWORD",
+            }}},
+        ])
+
     def test_secret_free_render_rewrites_the_configmap_reference(self):
         with tempfile.TemporaryDirectory(prefix="rreading-ca-") as directory:
             target = Path(directory)

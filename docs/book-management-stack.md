@@ -148,7 +148,7 @@ CrossPoint Sync for Xteink/KOReader reading progress.
 
 **Workflow**:
 1. Query Hardcover GraphQL API for "Want-To-Read" books (status_id = 1)
-2. For each book ID, call rreading-glasses: `GET /works/<hardcover-id>`
+2. For each book ID, call rreading-glasses: `GET /work/<hardcover-id>`
 3. Add resolved metadata to Bookshelf via `POST /api/v1/book`
 4. Track synced books in SQLite to prevent duplicates
 
@@ -205,20 +205,10 @@ sudo chown 1000:1000 /media/rishik/Expansion/books
 
 ### rreading-glasses Credentials
 
-```bash
-POSTGRES_PASSWORD="$(openssl rand -base64 32)"
-
-kubectl create secret generic rreading-glasses-credentials \
-  --namespace=media \
-  --from-literal=HARDCOVER_API_KEY="your-hardcover-api-key-here" \
-  --from-literal=POSTGRES_PASSWORD="${POSTGRES_PASSWORD}" \
-  --from-literal=RG_DATABASE_URL="postgresql://rreading_user:${POSTGRES_PASSWORD}@rreading-glasses-postgresql:5432/rreading_glasses" \
-  --dry-run=client -o yaml | \
-kubeseal --format yaml \
-  --controller-name=sealed-secrets \
-  --controller-namespace=flux-system \
-  > apps/rreading-glasses/sealedsecret-rreading-glasses-credentials.yaml
-```
+RReading and PostgreSQL use `rreading-glasses-credentials/POSTGRES_PASSWORD`
+([database setup](../apps/rreading-glasses/README.md#sealing-secrets)).
+For `HARDCOVER_AUTH`, RReading reads only the shared Hardcover key below.
+Do not maintain a second Hardcover key in the database Secret.
 
 ### Calibre-Web SMTP Credentials
 
@@ -239,17 +229,9 @@ kubeseal --format yaml \
 
 ### Hardcover Sync Credentials
 
-```bash
-kubectl create secret generic hardcover-sync-credentials \
-  --namespace=media \
-  --from-literal=HARDCOVER_API_KEY="your-hardcover-api-key" \
-  --from-literal=BOOKSHELF_API_KEY="your-bookshelf-api-key" \
-  --dry-run=client -o yaml | \
-kubeseal --format yaml \
-  --controller-name=sealed-secrets \
-  --controller-namespace=flux-system \
-  > apps/hardcover-sync/sealedsecret-hardcover-sync-credentials.yaml
-```
+Follow [Hardcover Sync sealing instructions](../apps/hardcover-sync/README.md#sealing-secrets).
+Store `hardcover-sync-credentials/HARDCOVER_API_KEY` as `Bearer <token>`:
+RReading forwards the header value verbatim. `BOOKSHELF_API_KEY` is for sync only.
 
 ## Deployment
 
@@ -400,7 +382,7 @@ kubectl get secret rreading-glasses-credentials -n media
 ```
 
 **Hardcover API errors**:
-- Verify API key is correct in sealed secret
+- For 401s, follow the [RReading authentication checks](../apps/rreading-glasses/README.md#hardcover-returns-401).
 - Check rate limits on Hardcover.app account
 
 ### Calibre-Web Issues

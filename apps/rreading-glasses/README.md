@@ -24,16 +24,13 @@ rreading-glasses consists of two components:
 
 ### Environment Variables (via SealedSecret)
 
-The application requires three secrets:
-
-1. **HARDCOVER_API_KEY**: API key for Hardcover.app
-   - Obtain from: https://hardcover.app/settings/api
-   
-2. **POSTGRES_PASSWORD**: Password for PostgreSQL database access
-   - Auto-generated during secret creation
-   
-3. **RG_DATABASE_URL**: Full PostgreSQL connection string
-   - Format: `postgresql://rreading_user:PASSWORD@rreading-glasses-postgresql:5432/rreading_glasses`
+- `HARDCOVER_AUTH` reads only `hardcover-sync-credentials/HARDCOVER_API_KEY`
+  in `media`, not the sync job's Bookshelf key. RReading forwards the value
+  verbatim as `Authorization`. Before rollout, confirm the rotation process
+  supplied `Bearer <token>` with exactly one prefix and no trailing newline.
+  A successful sync alone is not proof: sync also accepts a bare token.
+- `POSTGRES_PASSWORD` still reads `rreading-glasses-credentials/POSTGRES_PASSWORD`,
+  shared with PostgreSQL.
 
 ### PostgreSQL Configuration
 
@@ -56,13 +53,17 @@ an unmodified `postgres` image.
 
 The [database recipe](../_shared/rreading-postgresql/Dockerfile) uses the
 official PostgreSQL 16.16 Alpine 3.24 filesystem without `gosu` or its
-`su-exec` alias. Both the 16.15 and 16.16 upstream helpers embed Go 1.24.6.
+`su-exec` alias. BuildKit fetches SHA-256-pinned `busybox`, `busybox-binsh`,
+`ssl_client` and `krb5-libs` APKs from Alpine 3.24 main for amd64. `apk`
+checks their signatures offline with the base image's keys. When Alpine
+supersedes a package, refresh its URL, checksum and `verify.sh` version together.
 The image is for UID/GID 999 only; the upstream root entrypoint is unsupported.
 It requires the existing group-writable mount at `/var/lib/postgresql/data`
 and `PGDATA=/var/lib/postgresql/data/pgdata`.
 
-`rreading-postgresql-build.yaml` checks fresh initialization and reopens a
-disposable 16.15 database with the same restrictions, locale, PL/pgSQL and
+`rreading-postgresql-build.yaml` checks the installed APK versions, fresh
+initialization and reopening a disposable database created by the pinned
+non-root 16.16 image with the same restrictions, locale, PL/pgSQL and
 SCRAM configuration. Dispatch on `master` with `publish=true` to publish the
 tested image. Confirm the cluster can pull the reported GHCR digest before
 pinning it in `postgresql.yaml` in a separate release. No dump/restore is
@@ -71,18 +72,17 @@ before rollout.
 
 ## Sealing Secrets
 
-To create and seal the credentials:
+Rotate Hardcover only in [Hardcover Sync](../hardcover-sync/README.md#sealing-secrets).
+Do not copy it into the database Secret or replace the database password
+when rotating Hardcover.
+
+For a new database only, seal a generated password from a protected file
+without a trailing newline:
 
 ```bash
-# Generate a secure PostgreSQL password
-POSTGRES_PASSWORD="$(openssl rand -base64 32)"
-
-# Create the sealed secret
 kubectl create secret generic rreading-glasses-credentials \
   --namespace=media \
-  --from-literal=HARDCOVER_API_KEY="your-hardcover-api-key-here" \
-  --from-literal=POSTGRES_PASSWORD="${POSTGRES_PASSWORD}" \
-  --from-literal=RG_DATABASE_URL="postgresql://rreading_user:${POSTGRES_PASSWORD}@rreading-glasses-postgresql:5432/rreading_glasses" \
+  --from-file=POSTGRES_PASSWORD=/secure/rreading-postgres-password \
   --dry-run=client -o yaml | \
 kubeseal --format yaml \
   --controller-name=sealed-secrets \
@@ -148,10 +148,12 @@ kubectl exec -n media -it <rreading-glasses-pod> -- wget -O- http://rreading-gla
 kubectl exec -n media -it <postgresql-pod> -- pg_isready -U rreading_user -d rreading_glasses
 ```
 
-### Verify secret is properly sealed
-```bash
-kubectl get secret rreading-glasses-credentials -n media -o yaml
-```
+### Hardcover returns 401
+After rotation, confirm the RReading pod was recreated to pick up the new
+environment value. Request a known, uncached `/work/<hardcover-id>` from an
+allowed client and confirm it returns the expected metadata without an upstream
+401. A cache hit or health check does not exercise authentication. Do not dump
+Secrets, environment variables or request headers.
 
 ## API Endpoints
 
