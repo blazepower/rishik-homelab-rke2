@@ -13,14 +13,13 @@ import uuid
 import xml.etree.ElementTree as ET
 
 
-OLD_IMAGE = "syncthing/syncthing@sha256:35401e343a2a20372fac11c576d8f8fe2de02b4f26128e805b4715258d6205a5"
-NEW_IMAGE = "syncthing/syncthing@sha256:c28e86f5173bacc429aef92af915b5c4fac56e1a9dcd3875855fd51f664d0414"
+RUNTIME = json.loads((Path(__file__).resolve().parents[1] / "security" / "syncthing-v2-runtime.json").read_text())
+OLD_IMAGE = RUNTIME["previous_amd64"]
+NEW_IMAGE = RUNTIME["immutable_amd64"]
 API_KEY = uuid.uuid4().hex
 GUI_PASSWORD = uuid.uuid4().hex
 FOLDER = "synthetic-books"
-BASE_ARGS = ["serve", "--home=/config", "--gui-address=0.0.0.0:8384"]
-OLD_ARGS = [*BASE_ARGS, "--no-default-folder"]
-NEW_ARGS = [*BASE_ARGS, "--db-delete-retention-interval=0"]
+APP_ARGS = RUNTIME["application_args"]
 
 
 def command(*args, input=None, timeout=180):
@@ -166,7 +165,7 @@ class Rehearsal:
             "--env", "STNOUPGRADE=true", "--env", "TZ=America/Los_Angeles",
             "--mount", f"type=volume,source={config},target=/config",
             "--mount", f"type=volume,source={books},target=/data/books",
-            image, *(NEW_ARGS if image == NEW_IMAGE else OLD_ARGS),
+            image, *APP_ARGS,
         )
         try:
             self.wait(lambda: self.api(role, "/rest/noauth/health")["status"] == "OK",
@@ -267,7 +266,7 @@ class Rehearsal:
             self.docker("cp", name + ":/bin/syncthing", str(binary))
             metadata = command("go", "version", "-m", str(binary)).decode()
         match = re.search(r": (go1\.\d+\.\d+)(?:\s|$|-)", metadata)
-        assert match and match[1] == "go1.27.3", "Candidate compiler identity changed"
+        assert match and match[1] == RUNTIME["native_go_version"], "Candidate compiler identity changed"
         return {"go_version": match[1], "public_pem_stores": len(stores["stores"]),
                 "denied_spkis": 0}
 
@@ -305,7 +304,10 @@ class Rehearsal:
         self.start("app", OLD_IMAGE, config, books)
         files = {"first-book.txt": b"Disposable generated book fixture one.\n"}
         self.write("peer", "first-book.txt", files["first-book.txt"])
-        self.wait(lambda: self.files_match("app", files), "legacy peer synchronization")
+        self.wait(lambda: self.files_match("app", files), "previous peer synchronization")
+        file_status = "/rest/db/file?folder=" + FOLDER + "&file=first-book.txt"
+        original_version = self.api("app", file_status)["local"]["version"]
+        assert original_version, "Missing baseline file version"
         original_auth = self.authentication("app")
         original_id = self.api("app", "/rest/system/status")["myID"]
         self.stop("app")
@@ -315,21 +317,23 @@ class Rehearsal:
         assert self.api("app", "/rest/system/status")["myID"] == original_id
         assert self.authentication("app") == original_auth
         self.wait(lambda: self.files_match("app", files), "migrated folder and file content")
+        assert self.api("app", file_status)["local"]["version"] == original_version
         sqlite = self.docker(
             "exec", self.names["app"], "/bin/sh", "-c",
             "find /config -type f | while IFS= read -r f; do "
             'if [ "$(head -c 15 "$f")" = "SQLite format 3" ]; then echo sqlite; fi; done',
         ).splitlines()
-        assert sqlite, "No native SQLite database created by the major migration"
-        files["second-book.txt"] = b"Disposable post-migration legacy peer fixture.\n"
+        assert sqlite, "No native SQLite database after upgrade"
+        files["second-book.txt"] = b"Disposable post-upgrade previous peer fixture.\n"
         self.write("peer", "second-book.txt", files["second-book.txt"])
-        self.wait(lambda: self.files_match("app", files), "v1 to v2 synchronization")
+        self.wait(lambda: self.files_match("app", files), "previous peer to candidate synchronization")
         files["third-book.txt"] = b"Disposable post-migration candidate fixture.\n"
         self.write("app", "third-book.txt", files["third-book.txt"])
-        self.wait(lambda: self.files_match("peer", files), "v2 to v1 synchronization")
+        self.wait(lambda: self.files_match("peer", files), "candidate to previous peer synchronization")
         self.stop("app")
         self.start("app", NEW_IMAGE, config, books)
         self.wait(lambda: self.files_match("app", files), "candidate cold restart")
+        assert self.api("app", file_status)["local"]["version"] == original_version
         assert self.api("app", "/rest/system/status")["myID"] == original_id
         assert self.authentication("app") == original_auth
         self.stop("app")
@@ -340,9 +344,9 @@ class Rehearsal:
         self.stop("app")
         self.stop("peer")
         report.update({"native_sqlite_databases": len(sqlite), "identity_and_auth_preserved": True,
-                       "bidirectional_legacy_peer_sync": True, "cold_restart": True,
-                       "rollback_from_stopped_legacy_snapshot": True,
-                       "generated_files_verified": len(files), "deleted_file_retention": "indefinite"})
+                       "bidirectional_previous_peer_sync": True, "cold_restart": True,
+                       "rollback_from_stopped_previous_snapshot": True, "file_version_preserved": True,
+                       "generated_files_verified": len(files), "application_args": APP_ARGS})
         return report
 
     def cleanup(self):
