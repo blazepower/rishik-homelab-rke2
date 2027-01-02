@@ -18,7 +18,7 @@ spec:
               service:
                 name: prowlarr
                 port:
-                  number: 9696
+                  number: 9697
   tls:
     - hosts:
         - prowlarr.homelab

@@ -8,3 +8,30 @@ data:
   PUID: "1000"
   PGID: "1000"
   TZ: "America/Los_Angeles"
+  Caddyfile: |
+    {
+      admin off
+      persist_config off
+      auto_https off
+      storage_check off
+      storage_clean_interval off
+      log {
+        format filter {
+          fields {
+            request delete
+          }
+        }
+      }
+    }
+
+    :9697 {
+      request_header -X-Forwarded-*
+      reverse_proxy 127.0.0.1:9696 {
+        header_up -Forwarded
+        header_up -X-Real-IP
+        header_up -X-Original-*
+        header_up -X-Forwarded-For
+        header_up -X-Forwarded-Host
+        header_up X-Forwarded-Proto https
+      }
+    }

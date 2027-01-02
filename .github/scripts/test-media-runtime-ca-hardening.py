@@ -111,7 +111,7 @@ def public_environment(app):
     for entry in entries:
         name = entry["name"]
         if app == "prowlarr" and entry in (
-            {"name": "PROWLARR__SERVER__TRUSTEDNETWORKS", "value": "10.42.0.0/16"},
+            {"name": "PROWLARR__SERVER__TRUSTEDNETWORKS", "value": "127.0.0.1/32"},
             {"name": "PROWLARR__AUTH__REQUIRED", "value": "Enabled"},
         ):
             result[name] = entry["value"]
@@ -627,10 +627,10 @@ class MediaOverlayWiringTests(unittest.TestCase):
 
     def test_prowlarr_proxy_settings_are_exact_and_app_specific(self):
         env = public_environment("prowlarr")
-        self.assertEqual(env["PROWLARR__SERVER__TRUSTEDNETWORKS"], "10.42.0.0/16")
+        self.assertEqual(env["PROWLARR__SERVER__TRUSTEDNETWORKS"], "127.0.0.1/32")
         self.assertEqual(env["PROWLARR__AUTH__REQUIRED"], "Enabled")
         for app, name, value in (
-            ("prowlarr", "PROWLARR__SERVER__TRUSTEDNETWORKS", "0.0.0.0/0"),
+            ("prowlarr", "PROWLARR__SERVER__TRUSTEDNETWORKS", "10.42.0.0/16"),
             ("prowlarr", "PROWLARR__AUTH__REQUIRED", "DisabledForLocalAddresses"),
             ("bazarr", "PROWLARR__AUTH__REQUIRED", "Enabled"),
         ):

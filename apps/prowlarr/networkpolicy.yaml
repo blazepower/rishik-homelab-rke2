@@ -29,6 +29,10 @@ spec:
               tailscale.com/parent-resource-type: ingress
               tailscale.com/parent-resource-ns: media
               tailscale.com/parent-resource: prowlarr-tailscale
+      ports:
+        - protocol: TCP
+          port: 9697
+    - from:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: sonarr
