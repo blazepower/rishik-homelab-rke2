@@ -18,7 +18,7 @@ This deployment uses the [bjw-s app-template Helm chart](https://github.com/bjw-
 | **Timezone** | America/Los_Angeles |
 | **Service Type** | ClusterIP (internal only) |
 | **Ingress** | `prowlarr.homelab` |
-| **Port** | 9696 |
+| **Ports** | 9696 (direct API), 9697 (ingress only) |
 | **TLS** | Enabled via cert-manager with `cluster-ca` ClusterIssuer |
 
 ## Resource Limits
@@ -26,10 +26,28 @@ This deployment uses the [bjw-s app-template Helm chart](https://github.com/bjw-
 | Component | CPU Request | CPU Limit | Memory Request | Memory Limit |
 |-----------|-------------|-----------|----------------|--------------|
 | Prowlarr | 100m | 1000m (1 core) | 256Mi | 1Gi |
+| Caddy ingress proxy | 10m | 250m | 32Mi | 128Mi |
 
 ## Access
 
 - **HTTPS**: `https://prowlarr.homelab` (via Traefik ingress with TLS)
+- **Tailscale**: `https://prowlarr.tail4217c.ts.net`
+
+Both ingresses terminate TLS. NetworkPolicy admits only Traefik and this
+ingress's Tailscale proxy to Caddy on port 9697. Caddy strips forwarding
+headers, sets only `X-Forwarded-Proto: https` and proxies to `127.0.0.1:9696`.
+Prowlarr trusts only loopback, not the pod network. It sees the proxy rather
+than the original client IP. `PROWLARR__AUTH__REQUIRED=Enabled` overrides the
+stored local-address exemption without editing the PVC: even loopback users
+must sign in.
+
+Sonarr, Radarr, Bookshelf, Whisparr and the acquisition policy job keep using
+port 9696 directly with API keys. Both containers must pass `/ping` for the
+pod to be ready, so a proxy failure can also affect direct API availability.
+
+After rollout, each unauthenticated HTTPS root should return a 302 to the
+same host's **HTTPS** `/login` (200). `/api/v1/system/status` should return
+401 without a key. Check indexer sync and the acquisition job as well.
 
 ## Port Forwarding (for debugging)
 
@@ -43,7 +61,8 @@ Then access at: `http://localhost:9696`
 
 - `helmrelease.yaml` - HelmRelease using bjw-s app-template chart
 - `pvc.yaml` - 1Gi Longhorn PVC for config storage
-- `configmap.yaml` - Environment variables (PUID, PGID, TZ)
+- `configmap.yaml` - Environment variables (PUID, PGID, TZ) and ingress Caddyfile
+- `networkpolicy.yaml` - Separate ingress and direct API peers
 - `ingress.yaml` - Traefik ingress for prowlarr.homelab
 - `certificate.yaml` - TLS certificate via cert-manager
 - `kustomization.yaml` - Kustomize configuration

@@ -18,8 +18,8 @@ fi
 TICKS=0
 curl() {
   case "$*" in
-    *api/v2/app/version) printf 'v5.2.4';;
-    *api/v2/app/setPreferences) return 0;;
+    *api/v2/app/version) printf 'v5.3.2';;
+    *api/v2/app/setPreferences) printf '%s\n' "$3" >> "$TEST_DIR/preferences";;
     *v1/publicip/ip) printf '{"public_ip":"198.51.100.11"}';;
     *https://t.myanonamouse.net/json/dynamicSeedbox.php)
       config=$(cat)
@@ -66,6 +66,9 @@ class SeedboxSyncTests(unittest.TestCase):
                 text=True, capture_output=True, timeout=15,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((fixture / "preferences").read_text().splitlines(), [
+                'json={"listen_port":12345,"current_network_interface":"tun0","current_interface_name":"tun0"}',
+            ])
             attempts = int((fixture / "attempts").read_text())
         self.assertNotIn("fixture-cookie", result.stdout + result.stderr)
         self.assertNotIn("private-response-detail", result.stdout + result.stderr)

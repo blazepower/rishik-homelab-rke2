@@ -187,20 +187,20 @@ does not certify every surviving old process or auxiliary component. Do not
 bypass sudo or deploy a prerelease/minor jump. Before any future sole-control-plane
 restart, create and verify a fresh recovery snapshot again.
 
-The separate `Syncthing Upgrade Acceptance` workflow rehearses official 1.28.1
-to 2.1.7 using disposable generated identities, databases and book fixtures on
+The separate `Syncthing Upgrade Acceptance` workflow rehearses official 2.1.7
+to 2.2.0 using disposable generated identities, databases and book fixtures on
 an internal Docker network. It keeps the vendor entrypoint, UID/GID 1000,
 configuration/media paths, health endpoint and 500m/512Mi limits, and checks
-SQLite migration, GUI/API authentication and identity preservation, bidirectional
-1.x peer synchronization, cold restart and rollback from a stopped 1.x database
-snapshot. The candidate omits the obsolete default-folder option and explicitly
-retains deleted-file metadata indefinitely with
+SQLite file-version continuity, GUI/API authentication and identity preservation,
+bidirectional 2.1.7 peer synchronization, cold restart and rollback from a stopped
+2.1.7 database snapshot. Both images retain deleted-file metadata indefinitely with
 `--db-delete-retention-interval=0`. Only synthetic data may enter this rehearsal.
-It does not deploy or authorize a production major upgrade: that still needs a
-fresh verified backup, stable storage, migration capacity/time assessment and
-explicit acceptance of the v2 deleted-file conflict semantics.
+The amd64 candidate uses Go 1.27.4 and `brotli-libs` 1.2.1-r0. The rehearsal
+does not deploy or authorize production changes. Verify storage and a fresh
+quiesced backup before rollout; restore the matching snapshot and image together
+if rolling back.
 
-The approved production transition first stages the pinned official candidate
+The original v1-to-v2 production transition first staged the pinned official candidate
 with zero replicas. This quiesces the old database before creating and verifying
 a retained Longhorn snapshot/backup of the existing config PVC. Only a separate
 activation change restores one replica after backup and storage acceptance.

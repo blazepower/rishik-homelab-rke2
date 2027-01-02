@@ -2,22 +2,23 @@
 
 qBittorrent torrent client running behind ProtonVPN WireGuard VPN via gluetun sidecar.
 
-## Suspended public CA guard preparation
+## Public CA guards
 
-The HelmRelease is staged with `spec.suspend: true`. Separate stock-image
-snapshots and shared eleven-key SPKI filtering protect qBittorrent and Gluetun
+Separate stock-image snapshots and shared eleven-key SPKI filtering protect qBittorrent and Gluetun
 before **any** normal container starts. Separate `emptyDir` stores mount each
 image's complete `/etc/ssl` and both source directories read-only; no user PVC is
-mounted into guard init. Original versions, VPN dependencies, credentials
+mounted into guard init. VPN dependencies, credential
 references, capabilities, probes, sidecars and entrypoints remain unchanged.
 
 Public PEM mitigation is **not** Qt/qbt-.NET/Go/custom/VPN chain certification.
-Gluetun's Go1.25.11 compiled policy remains below the required Go1.26.10/1.27.3
-floor. Credentialed VPN startup is not tested, weakened or bypassed. All isolated
+Credentialed VPN startup is not part of the isolated tests. All isolated
 image execution has no outbound networking; no real configs or media are used.
-See `.github/security/fleet-native-app-ca-report.json`; preparation checks:
+See `.github/security/qbittorrent-runtime.json` for the current image and
+`.github/security/fleet-native-app-ca-report.json` for the historical audit. Checks:
 `python .github/scripts/test-native-app-ca-hardening.py --registry --docker --render`.
-Activation remains coordinator-owned and blocked on the recorded gates.
+The separate Qt acceptance gate checks native TLS, loopback port/interface
+updates and the empty HTTP 204 login with cookie reuse expected by Bookshelf.
+Verify the actual VPN, `tun0` binding, forwarded port and Bookshelf after rollout.
 
 ## Architecture
 
@@ -43,8 +44,8 @@ through a masked prompt and publish only their encrypted SealedSecret.
 
 ## qBittorrent 5 migration
 
-The deployment uses LinuxServer `5.2.3_v2.0.14-ls471` (qBittorrent 5.2.3
-with libtorrent 2.0.14).
+The deployment pins LinuxServer `5.3.2_v2.1.3-ls498` (qBittorrent 5.3.2
+with libtorrent 2.1.3 and `brotli-libs` 1.2.1-r0 on amd64).
 
 - Back up the `qbittorrent-config` PVC before rollout. Let the pod stop
   cleanly; migrated 5.x state may not be safe to downgrade to 4.x.
