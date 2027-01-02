@@ -164,7 +164,8 @@ class WiringTests(unittest.TestCase):
             self.assertEqual(ref.split(":")[0] + "@" + ref.split("@")[1],
                              baseline(profile)["running_imageID"].removeprefix("docker.io/"))
             self.assertEqual(image(profile, "ca-copy"), ref)
-            self.assertEqual(image(profile, "ca-filter"), PYTHON_FILTER if profile == "bookshelf" else LEGACY_FILTER)
+            expected = LEGACY_FILTER if profile in ("qbittorrent", "gluetun") else PYTHON_FILTER
+            self.assertEqual(image(profile, "ca-filter"), expected)
         self.assertIn("3.15-alpine@sha256:", release("qbittorrent")["spec"]["values"][
             "controllers"]["qbittorrent"]["containers"]["seed-policy"]["image"]["tag"])
 

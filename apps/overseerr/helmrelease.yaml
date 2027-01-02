@@ -59,8 +59,8 @@ spec:
                 drop: ["ALL"]
           ca-filter:
             image:
-              repository: lscr.io/linuxserver/bazarr
-              tag: "v1.6.2-ls369@sha256:946dc8c5bb5331418eac60050cf40a63cb8f66ac039841dda493870e3559799c"
+              repository: python
+              tag: "3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b"
             command: ["python3", "-B", "/ca-guard/ca-overlay.py"]
             args: ["--root", "/ca-store", "--app", "overseerr", "--policy", "/ca-guard/blocked-spkis.sha256"]
             securityContext:
