@@ -49,6 +49,11 @@ does not upgrade or migrate the production database.
 
 ### Non-root PostgreSQL rebuild
 
+`postgresql.yaml` pins the accepted `ghcr.io/blazepower/rreading-postgresql`
+image from [build 53235284234](https://github.com/blazepower/rishik-homelab-rke2/actions/runs/53235284234).
+Track upstream patches in the Dockerfile, not by changing the deployment to
+an unmodified `postgres` image.
+
 The [database recipe](../_shared/rreading-postgresql/Dockerfile) uses the
 official PostgreSQL 16.16 Alpine 3.24 filesystem without `gosu` or its
 `su-exec` alias. Both the 16.15 and 16.16 upstream helpers embed Go 1.24.6.

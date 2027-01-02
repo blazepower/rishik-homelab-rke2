@@ -214,7 +214,7 @@ def test_upgrade_visibility(config: dict) -> bool:
         ("adguard/adguardhome", "docker", "helm-values", "charts/adguard-home/values.yaml"),
         ("plexinc/pms-docker", "docker", "helm-values", "apps/plex/helmrelease.yaml"),
         ("ghcr.io/hotio/whisparr", "docker", "custom.regex", "apps/phantom/helmrelease.yaml"),
-        ("postgres", "docker", "kubernetes", "apps/rreading-glasses/postgresql.yaml"),
+        ("docker.io/library/postgres", "docker", "dockerfile", "apps/_shared/rreading-postgresql/Dockerfile"),
         ("docker.io/library/postgres", "docker", "helm-values", "charts/paperless-ngx/values.yaml"),
         ("docker.io/library/redis", "docker", "helm-values", "charts/maybe-finance/values.yaml"),
         ("python", "docker", "helm-values", "apps/qbittorrent/helmrelease.yaml"),
