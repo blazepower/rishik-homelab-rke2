@@ -15,3 +15,8 @@
 8f22c731df8c170684057e4eec2d7bc24484f5fb:apps/_shared/prometheus-owned/security.patch:generic-api-key:55
 # Public SHA-256 of usr/lib/engines-3/capi.so from Alpine 3.21 x86_64 libcrypto3-3.3.7-r2.
 91b0bbb15c8fff6436074bd0b6ee772fba5f1b5e:apps/bookshelf/compat/verify-image.py:generic-api-key:22
+# Disposable PostgreSQL fixture and its variable reference on an isolated Docker network.
+82bbbf5434ce48606935beea53843b2d4359ae44:apps/_shared/rreading-postgresql/verify.sh:generic-password:40
+82bbbf5434ce48606935beea53843b2d4359ae44:apps/_shared/rreading-postgresql/verify.sh:generic-password:62
+# Random value generated at runtime by secrets.token_hex for the disposable Qt fixture.
+d82a509c60a5dbcdd0d5a21a6591ff7b5563c8a8:.github/scripts/qt-ca-fixture.py:generic-password:285
