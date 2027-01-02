@@ -172,7 +172,8 @@ class QtPublicStoreTests(unittest.TestCase):
                             "-B", "/ca-guard/ca-overlay.py", "--root", "/ca-store", "--app", "qbittorrent",
                             "--policy", "/ca-guard/blocked-spkis.sha256", text=True,
                         ).stdout)
-                        self.assertGreater(filtered["removed_certificate_copies"], 0)
+                        self.assertEqual(filtered["removed_certificate_copies"],
+                                         native.QBITTORRENT["public_store_denied_copies"])
                         synthetic_filtered = json.loads(docker(
                             "run", "--rm", *common, "--entrypoint", "python3", helper,
                             "-B", "/probe/qt-ca-fixture.py", "filter-fixture", "/public", text=True,

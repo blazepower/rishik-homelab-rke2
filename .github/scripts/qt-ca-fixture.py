@@ -2,11 +2,13 @@
 
 import ctypes
 import hashlib
+import http.cookiejar
 import http.server
 import importlib.util
 import json
 from pathlib import Path
 import re
+import secrets
 import shutil
 import ssl
 import sys
@@ -131,6 +133,9 @@ def probe(directory, mode, context="url-download"):
             headers={"Origin": base, "Referer": base + "/"},
         )
         with opener.open(request, timeout=20) as response:
+            if path == "auth/login":
+                assert response.status == 204 and not response.read(), "Unexpected Bookshelf login response"
+                return
             if response.status != 200 and not (path == "torrents/add" and response.status == 202):
                 raise ValueError(f"Disposable API request not accepted: {path}, HTTP {response.status}")
             return response.read()
@@ -138,7 +143,8 @@ def probe(directory, mode, context="url-download"):
     ready = False
     for _ in range(60):
         try:
-            if api("app/version").decode().strip() != "v5.2.4":
+            version = api("app/version").decode().strip()
+            if version != "v5.3.2":
                 raise ValueError("Unexpected immutable vendor binary")
             ready = True
             break
@@ -270,8 +276,31 @@ def probe(directory, mode, context="url-download"):
             assert native_errors, result
         else:
             raise ValueError("Unknown fixture mode")
+        if context == "tracker":
+            # Last probe on this disposable daemon: check the forwarding API and Bookshelf login contract.
+            forwarding = {"listen_port": 42345, "current_network_interface": "lo", "current_interface_name": "lo"}
+            api("app/setPreferences", {"json": json.dumps(forwarding)})
+            applied = json.loads(api("app/preferences"))
+            assert all(applied[key] == value for key, value in forwarding.items())
+            password = secrets.token_hex(24)
+            api("app/setPreferences", {"json": json.dumps({
+                "web_ui_username": "fixture", "web_ui_password": password, "bypass_local_auth": False,
+            })})
+            for _ in range(50):
+                try:
+                    api("app/version")
+                except urllib.error.HTTPError as error:
+                    assert error.code in (401, 403)
+                    break
+                time.sleep(0.1)
+            else:
+                raise AssertionError("Disposable API did not require authentication")
+            opener.add_handler(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+            api("auth/login", {"username": "fixture", "password": password})
+            assert api("app/version").decode().strip() == version
+            assert isinstance(json.loads(api("torrents/info")), list)
         return {
-            "mode": mode, "context": context, "native_version": "v5.2.4",
+            "mode": mode, "context": context, "native_version": version,
             "build_info": {key: build[key] for key in ("qt", "openssl", "libtorrent", "bitness") if key in build},
             "ignore_ssl_errors": False, "endpoints": result, "native_trust_errors": native_errors,
             "application_state": state,

@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import ssl
 import subprocess
@@ -38,6 +39,7 @@ POLICY = guard.policy_keys(SHARED / "blocked-spkis.sha256")
 BASELINE = json.loads((ROOT / ".github" / "security" / "fleet-application-ca-report.json").read_text())
 MAINTAINED = json.loads((ROOT / ".github" / "security" / "maintained-go-runtime.json").read_text())
 BOOKSHELF = json.loads((ROOT / ".github" / "security" / "bookshelf-compat-runtime.json").read_text())
+QBITTORRENT = json.loads((ROOT / ".github" / "security" / "qbittorrent-runtime.json").read_text())
 EVIDENCE = ROOT / ".github" / "security" / "fleet-native-app-ca-report.json"
 SEERR = json.loads(EVIDENCE.read_text())["immutable_images"]["overseerr"]
 
@@ -60,6 +62,8 @@ def image(profile, init=None):
 
 
 def baseline(profile):
+    if profile == "qbittorrent":
+        return {**QBITTORRENT, "running_imageID": QBITTORRENT["declared_imageID"]}
     if profile == "overseerr":
         return {"running_imageID": SEERR["index"], "immutable_amd64": SEERR["amd64"],
                 "public_store_denied_copies": SEERR["public_store_denied_copies"],
@@ -475,7 +479,8 @@ class ImmutableImageTests(unittest.TestCase):
         if not REGISTRY:
             self.skipTest("Explicit --registry required; no image execution")
         for profile in PROFILES:
-            expected = baseline(profile)["immutable_amd64"]
+            runtime = baseline(profile)
+            expected = runtime["immutable_amd64"]
             actual = run([CRANE, "digest", "--platform=linux/amd64",
                           image(profile).replace("lscr.io/", "ghcr.io/")], text=True).stdout.strip()
             self.assertEqual(actual, expected.split("@")[1])
@@ -485,12 +490,16 @@ class ImmutableImageTests(unittest.TestCase):
             log = ROOT / (".native-ca-export-" + uuid.uuid4().hex + ".log")
             self.addCleanup(log.unlink, missing_ok=True)
             present, dirs, aliases, denied, identities = set(), set(), {}, 0, set()
+            brotli = None
             with log.open("w+b") as errors:
                 process = subprocess.Popen([CRANE, "export", ref, "-"], stdout=subprocess.PIPE, stderr=errors)
                 try:
                     with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
                         for member in archive:
                             name = member.name.replace("\\", "/").removeprefix("./").rstrip("/")
+                            if name == "lib/apk/db/installed" and "brotli_libs" in runtime:
+                                packages = archive.extractfile(member).read().decode()
+                                brotli, = re.findall(r"^P:brotli-libs\nV:([^\n]+)$", packages, re.MULTILINE)
                             if member.isdir():
                                 dirs.add(name)
                             if member.issym() and name.startswith(("etc/ssl/", "usr/share/ca-certificates/", "usr/local/share/ca-certificates/")):
@@ -524,13 +533,16 @@ class ImmutableImageTests(unittest.TestCase):
             self.assertEqual(aliases["etc/ssl/cert.pem"], "certs/ca-certificates.crt")
             if profile == "overseerr":
                 self.assertFalse(any("share/ca-certificates" in name for name in dirs))
-            expected_denied = baseline(profile).get("public_store_denied_copies")
+            if "brotli_libs" in runtime:
+                self.assertEqual(brotli, runtime["brotli_libs"])
+            expected_denied = runtime.get("public_store_denied_copies")
             if expected_denied is None:
                 self.assertGreater(denied, 0)
             else:
                 self.assertEqual(denied, expected_denied)
             self.assertGreater(len(identities), 10)
             RESULTS.append({"profile": profile, "immutable_amd64": expected, "public_pem_paths": len(present),
+                            **({"brotli_libs": brotli} if brotli else {}),
                             "baseline_denied_copies": denied, "unaffected_der_identities": len(identities),
                             "layout": sorted(set(guard.NATIVE_TREES[profile])), "native_runtime_claim": False})
 
