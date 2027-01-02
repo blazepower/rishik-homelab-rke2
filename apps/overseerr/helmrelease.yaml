@@ -46,8 +46,8 @@ spec:
         initContainers:
           ca-copy:
             image:
-              repository: ghcr.io/seerr-team/seerr
-              tag: "v3.5.2@sha256:aadee014b40e28cf9aa4928bc9d1183a6eb08f8c44d543cddc9efdcb16549be2"
+              repository: ghcr.io/blazepower/seerr-owned
+              tag: "v3.5.2-cross-spawn-7.1.2@sha256:e151a4ff78515ab78ade5059b7072bb894ab0203c3fbb0a16175f4e8cc145500"
             command: ["/bin/sh", "/ca-guard/copy-ca-overlay.sh", "overseerr"]
             securityContext:
               runAsUser: 0
@@ -75,8 +75,8 @@ spec:
         containers:
           app:
             image:
-              repository: ghcr.io/seerr-team/seerr
-              tag: "v3.5.2@sha256:aadee014b40e28cf9aa4928bc9d1183a6eb08f8c44d543cddc9efdcb16549be2"
+              repository: ghcr.io/blazepower/seerr-owned
+              tag: "v3.5.2-cross-spawn-7.1.2@sha256:e151a4ff78515ab78ade5059b7072bb894ab0203c3fbb0a16175f4e8cc145500"
             env:
               - name: TZ
                 valueFrom:
