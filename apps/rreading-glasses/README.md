@@ -47,6 +47,23 @@ The owned-image workflow runs the full native acceptance against both PostgreSQL
 waits for both matrix jobs and reuses the exact PostgreSQL 16-tested image; it
 does not upgrade or migrate the production database.
 
+### Non-root PostgreSQL rebuild
+
+The [database recipe](../_shared/rreading-postgresql/Dockerfile) uses the
+official PostgreSQL 16.16 Alpine 3.24 filesystem without `gosu` or its
+`su-exec` alias. Both the 16.15 and 16.16 upstream helpers embed Go 1.24.6.
+The image is for UID/GID 999 only; the upstream root entrypoint is unsupported.
+It requires the existing group-writable mount at `/var/lib/postgresql/data`
+and `PGDATA=/var/lib/postgresql/data/pgdata`.
+
+`rreading-postgresql-build.yaml` checks fresh initialization and reopens a
+disposable 16.15 database with the same restrictions, locale, PL/pgSQL and
+SCRAM configuration. Dispatch on `master` with `publish=true` to publish the
+tested image. Confirm the cluster can pull the reported GHCR digest before
+pinning it in `postgresql.yaml` in a separate release. No dump/restore is
+required; review the [16.16 reindex notes](https://www.postgresql.org/docs/release/16.16/)
+before rollout.
+
 ## Sealing Secrets
 
 To create and seal the credentials:
