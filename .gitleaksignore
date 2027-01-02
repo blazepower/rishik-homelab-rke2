@@ -13,3 +13,5 @@
 57aa15d1eecdc7d2035c520fbb495240b43648da:apps/_shared/maintained-go/kubectl-security.patch:generic-api-key:140
 57aa15d1eecdc7d2035c520fbb495240b43648da:apps/_shared/maintained-go/kubectl-security.patch:generic-api-key:142
 8f22c731df8c170684057e4eec2d7bc24484f5fb:apps/_shared/prometheus-owned/security.patch:generic-api-key:55
+# Public SHA-256 of usr/lib/engines-3/capi.so from Alpine 3.21 x86_64 libcrypto3-3.3.7-r2.
+91b0bbb15c8fff6436074bd0b6ee772fba5f1b5e:apps/bookshelf/compat/verify-image.py:generic-api-key:22
