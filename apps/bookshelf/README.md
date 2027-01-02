@@ -2,10 +2,10 @@
 
 Bookshelf is a Readarr fork optimized for book management in the homelab environment.
 
-## Suspended public CA guard preparation
+## Public CA guard
 
-The HelmRelease is staged with `spec.suspend: true`. Before the unchanged
-Bookshelf entrypoint runs, stock-image init snapshots public trust into an
+Before the unchanged Bookshelf entrypoint runs, `ca-copy` uses the same
+digest as the application to snapshot public trust into an
 `emptyDir`; the shared exact-SPKI guard removes the eleven policy keys.
 The complete `/etc/ssl` (including the bundle alias) and both vendor source
 directories are mounted read-only. Guard init containers never mount user PVCs.
@@ -31,7 +31,7 @@ Bookshelf serves as the primary book management interface, integrating with:
 ## Storage
 
 - **Config PVC**: 1Gi Longhorn volume for application configuration
-- **Media Mount**: hostPath mount of `/media/rishik/Expansion` to `/media`
+- **Media Mount**: `media-root` PVC with separate book and torrent subpaths
   - Books are stored at: `/media/books`
   - Torrent downloads are mounted at `/media/torrents` from the same
     `media-root` claim, matching qBittorrent's paths.
@@ -56,12 +56,20 @@ the exact deployed upstream source revision
 during API detection, handles successful HTTP 204 logins, and retries expired
 sessions once while continuing to reject invalid credentials.
 `bookshelf-compat-build.yaml` runs the focused upstream-project tests on Linux
-and replaces only `Readarr.Core.dll` in the digest-pinned original image.
-Before publication, an exported-filesystem comparison verifies that every other
-file, including the bundled runtime and trust stores, is unchanged. The existing
-CA-overlay init containers and read-only mounts remain required.
+and replaces only `Readarr.Core.dll` in the application. The Dockerfile also
+installs signed `brotli-libs=1.1.1-r0`, `libcrypto3=3.3.7-r2` and
+`libssl3=3.3.7-r2` from the factory's Alpine 3.21 main branch. Alpine 3.21
+[receives fixes only on request](https://alpinelinux.org/releases/); this is a
+targeted backport, not a supported-base migration or a .NET upgrade.
+
+Before publication, `compat/verify-image.py` checks the exact package inventory,
+library hashes and links, tested assembly, unchanged runtime configuration and
+remaining filesystem (including public trust stores). When refreshing the pins,
+update the verifier with SHA-256 hashes of the corresponding x86_64 APK library
+payloads. The build also starts Bookshelf without external networking, using
+temporary config, the CA overlay and the application capability set.
 Published releases have unique tags; deploy only the reported immutable digest.
-The selected image and its unchanged factory-runtime binding are recorded in
+The selected image and its factory binding are recorded in
 `.github/security/bookshelf-compat-runtime.json`, with the Linux publication
 and filesystem-comparison evidence.
 The pinned public upstream source plus `compat/qbittorrent-auth.patch` provide
@@ -77,16 +85,16 @@ Environment variables are managed via ConfigMap:
 ## Security
 
 ### Pod Security
-- Runs as non-root user (UID 1000, GID 1000)
+- The image entrypoint starts as root and uses `PUID=1000`, `PGID=1000`
 - FSGroup set to 1000 for volume permissions
-- All capabilities dropped
+- All capabilities dropped except `CHOWN`, `SETUID` and `SETGID`
 
 ### Network Policy
-- **Ingress**: Allows traffic from Traefik ingress controller on port 8787
+- **Ingress**: Traefik, Tailscale, Prowlarr and hardcover-sync on port 8787
 - **Egress**: 
   - DNS (port 53)
   - HTTPS (ports 80, 443) for general internet access
-  - rreading-glasses service (port 8080) within media namespace
+  - rreading-glasses (8080/8788), Prowlarr (9696), qBittorrent and SABnzbd (8080) in `media`
 
 ## Resource Limits
 

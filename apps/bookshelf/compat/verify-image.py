@@ -32,6 +32,18 @@ def docker(*args):
     return subprocess.check_output(["docker", *args], text=True).strip()
 
 
+def apk_scripts(stream):
+    # apk rewrites this archive; compare the hooks, not tar order or timestamps.
+    scripts = []
+    with tarfile.open(fileobj=stream, mode="r|") as archive:
+        for member in archive:
+            if not member.isfile():
+                raise RuntimeError(f"Unexpected APK script entry: {member.name}")
+            digest = hashlib.file_digest(archive.extractfile(member), "sha256").hexdigest()
+            scripts.append((member.name, member.mode, member.uid, member.gid, digest))
+    return sorted(scripts)
+
+
 def inventory(image):
     container = docker("create", "--network", "none", image)
     try:
@@ -46,7 +58,9 @@ def inventory(image):
                     digest = None
                     if member.isfile():
                         stream = archive.extractfile(member)
-                        if name == DATABASE:
+                        if name == "lib/apk/db/scripts.tar":
+                            digest = apk_scripts(stream)
+                        elif name == DATABASE:
                             data = stream.read()
                             digest = hashlib.sha256(data).hexdigest()
                             for record in data.decode().strip().split("\n\n"):
