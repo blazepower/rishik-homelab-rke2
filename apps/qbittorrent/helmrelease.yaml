@@ -59,8 +59,8 @@ spec:
                 drop: ["ALL"]
           ca-filter:
             image:
-              repository: lscr.io/linuxserver/bazarr
-              tag: "v1.6.2-ls369@sha256:946dc8c5bb5331418eac60050cf40a63cb8f66ac039841dda493870e3559799c"
+              repository: python
+              tag: "3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b"
             command: ["python3", "-B", "/ca-guard/ca-overlay.py"]
             args: ["--root", "/ca-store", "--app", "qbittorrent", "--policy", "/ca-guard/blocked-spkis.sha256"]
             securityContext:
@@ -70,8 +70,8 @@ spec:
                 drop: ["ALL"]
           ca-filter-gluetun:
             image:
-              repository: lscr.io/linuxserver/bazarr
-              tag: "v1.6.2-ls369@sha256:946dc8c5bb5331418eac60050cf40a63cb8f66ac039841dda493870e3559799c"
+              repository: python
+              tag: "3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b"
             command: ["python3", "-B", "/ca-guard/ca-overlay.py"]
             args: ["--root", "/ca-store", "--app", "gluetun", "--policy", "/ca-guard/blocked-spkis.sha256"]
             securityContext:
@@ -232,26 +232,59 @@ spec:
                 while [ ! -f /tmp/gluetun/forwarded_port ]; do sleep 5; done
                 until curl -sf http://localhost:8080/api/v2/app/version >/dev/null 2>&1; do sleep 5; done
                 LAST_IP=""
+                REJECTED_IP=""
+                RETRY_POLLS=0
                 while true; do
-                  IP=$(curl -sf http://localhost:8000/v1/publicip/ip 2>/dev/null | sed 's/.*public_ip":"//' | sed 's/".*//')
-                  # Sync MAM dynamic seedbox IP
-                  if [ -n "$IP" ] && [ "$IP" != "$LAST_IP" ]; then
-                    echo "Updating MAM seedbox IP to $IP"
+                  IP=$(curl -sf http://localhost:8000/v1/publicip/ip 2>/dev/null |
+                    sed -n 's/.*"public_ip"[[:space:]]*:[[:space:]]*"\([0-9a-fA-F.:][0-9a-fA-F.:]*\)".*/\1/p')
+                  if [ -n "$IP" ] && [ "$IP" != "$REJECTED_IP" ]; then
+                    RETRY_POLLS=0
+                  fi
+                  if [ -n "$IP" ] && [ "$IP" != "$LAST_IP" ] && [ "$RETRY_POLLS" -eq 0 ]; then
+                    echo "Updating MAM seedbox IP"
                     RESP=$(printf 'cookie = "mam_id=%s"\n' "$MAM_ID" |
-                      curl --config - --silent --show-error --max-time 30 \
+                      curl --config - --silent --max-time 30 \
                         --write-out '\n%{http_code}' \
                         "https://t.myanonamouse.net/json/dynamicSeedbox.php")
                     CURL_STATUS=$?
                     HTTP_STATUS=$(printf '%s\n' "$RESP" | tail -n 1)
+                    case "$HTTP_STATUS" in
+                      [0-9][0-9][0-9]) ;;
+                      *) HTTP_STATUS=unknown ;;
+                    esac
                     if [ "$CURL_STATUS" -eq 0 ] && [ "$HTTP_STATUS" = "200" ] &&
                       printf '%s\n' "$RESP" | grep -Eq '"Success"[[:space:]]*:[[:space:]]*true[[:space:]]*[,}]'; then
                       LAST_IP="$IP"
                       echo "MAM seedbox IP registered successfully"
                     else
-                      echo "ERROR: MAM seedbox registration failed (curl=$CURL_STATUS HTTP=$HTTP_STATUS); retrying next interval"
+                      DIAGNOSTIC=""
+                      case "$CURL_STATUS:$HTTP_STATUS" in
+                        0:200|0:4??)
+                          # Match MAM's reference client messages, never print the response.
+                          case "$RESP" in
+                            *"Invalid session"*) DIAGNOSTIC="invalid_session; verify or renew the MAM session" ;;
+                            *"No Session Cookie"*) DIAGNOSTIC="no_session_cookie; check MAM_ID delivery to vpn-sync" ;;
+                            *"Last change too recent"*) DIAGNOSTIC="change_too_recent; wait for the MAM update window" ;;
+                            *)
+                              if [ "$HTTP_STATUS" = 401 ] || [ "$HTTP_STATUS" = 403 ]; then
+                                DIAGNOSTIC="access_denied; check session validity, Dynamic Seedbox permission and VPN IP/ASN restrictions"
+                              fi
+                              ;;
+                          esac
+                          ;;
+                      esac
+                      if [ -n "$DIAGNOSTIC" ]; then
+                        REJECTED_IP="$IP"
+                        RETRY_POLLS=12
+                        echo "ERROR: MAM seedbox registration failed (HTTP=$HTTP_STATUS) reason=$DIAGNOSTIC; retrying in 1 hour or on IP change"
+                      else
+                        echo "ERROR: MAM seedbox registration failed (curl=$CURL_STATUS HTTP=$HTTP_STATUS); retrying next interval"
+                      fi
                     fi
+                    unset RESP
                   fi
                   sleep 300
+                  if [ "$RETRY_POLLS" -gt 0 ]; then RETRY_POLLS=$((RETRY_POLLS - 1)); fi
                 done
             resources:
               requests:

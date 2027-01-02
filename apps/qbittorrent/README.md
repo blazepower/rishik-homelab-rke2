@@ -49,12 +49,31 @@ the seedbox API. Its `mam-credentials` Secret must contain a valid `MAM_ID`
 session with **Allow Session to set Dynamic Seedbox** enabled and an IP/ASN
 restriction compatible with the VPN.
 
-The updater records an address as registered only after HTTP 200 and
-`"Success": true`; transport errors, redirects and rejected sessions are logged
-without response bodies or credentials and retried after five minutes.
-An HTTP 403 with `Invalid session` requires a replacement session, not a
-qBittorrent password reset or disabled tracker authentication. Enter replacements
-through a masked prompt and publish only their encrypted SealedSecret.
+The updater follows [MAM's reference client](https://github.com/myanonamouse/seedboxapi/blob/main/wrapper.sh)
+for the endpoint and `mam_id` cookie. It records an address only after a
+completed HTTP 200 with `"Success": true`. On a failed HTTP 200 or 4xx response,
+the updater recognizes the reference client's messages without printing the
+response, cookie or IP. These fixed diagnostics delay another attempt for that
+exit by one hour (12 five-minute polls):
+
+| Log reason | Action |
+|---|---|
+| `invalid_session` | Verify or renew the MAM session. |
+| `no_session_cookie` | Check that `vpn-sync` receives `MAM_ID` from `mam-credentials`. |
+| `change_too_recent` | Wait for MAM's update window; do not rotate the session for this message. |
+| `access_denied` | Other HTTP 401/403: check session validity, Dynamic Seedbox permission and IP/ASN restrictions. |
+
+A different unregistered exit is tried as soon as detected. Other failures,
+including incomplete transfers and server errors, retry on the next poll.
+The cache and cooldown are local to the running sidecar.
+
+Working tracker announces on a previously registered IP do not confirm that
+the updater can register a new one. [HTTP 403](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5.4)
+alone does not prove that the session expired. If the session is invalid,
+enter a replacement through a masked prompt and publish only its
+encrypted SealedSecret. The sidecar reads `MAM_ID` at startup, so it needs a
+rollout to pick up a replacement. Confirm a new registration success in
+`vpn-sync` logs rather than relying on tracker status.
 
 ## qBittorrent 5 migration
 

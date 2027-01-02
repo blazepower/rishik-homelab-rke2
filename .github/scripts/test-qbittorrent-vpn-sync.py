@@ -21,14 +21,20 @@ TICKS=0
 curl() {
   case "$*" in
     *api/v2/app/version) printf 'v5.3.2';;
-    *v1/publicip/ip) printf '{"public_ip":"198.51.100.11"}';;
+    *v1/publicip/ip)
+      if [ "$TICKS" -eq "$MISSING_AT" ]; then
+        printf '{"message":"private-response-detail"}'
+      elif [ "$TICKS" -eq "$CHANGE_AT" ]; then
+        printf '{"public_ip":"198.51.100.12"}'
+      else
+        printf '{"public_ip":"198.51.100.11"}'
+      fi
+      ;;
     *https://t.myanonamouse.net/json/dynamicSeedbox.php)
       config=$(cat)
       [ "$config" = 'cookie = "mam_id=fixture-cookie"' ] || return 9
-      [ -f "$TEST_DIR/attempts" ] && n=$(cat "$TEST_DIR/attempts") || n=0
-      n=$((n + 1))
-      printf '%s' "$n" > "$TEST_DIR/attempts"
-      if [ "$n" = 1 ]; then
+      printf '%s\n' "$TICKS" >> "$TEST_DIR/attempts"
+      if [ "$TICKS" -lt "$RECOVER_AT" ]; then
         printf '%s\n%s' "$FIRST_BODY" "$FIRST_HTTP"
         return "$FIRST_EXIT"
       fi
@@ -38,8 +44,9 @@ curl() {
   esac
 }
 sleep() {
+  [ "$1" = 300 ] || exit 11
   TICKS=$((TICKS + 1))
-  if [ "$TICKS" -ge 2 ]; then exit 0; fi
+  if [ "$TICKS" -ge "$POLLS" ]; then exit 0; fi
 }
 """
 
@@ -71,7 +78,8 @@ class SeedboxSyncTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines()[-1], "init:42344")
 
-    def run_sync(self, body, status, exit_code=0):
+    def run_sync(self, body, status, exit_code=0, *, polls=2, recover_at=1,
+                 change_at=-1, missing_at=-1):
         script = CONTAINERS["vpn-sync"]["command"][-1]
         script = script.replace(
             "/tmp/gluetun/forwarded_port", '"$TEST_DIR/forwarded_port"')
@@ -86,33 +94,73 @@ class SeedboxSyncTests(unittest.TestCase):
                     **os.environ, "TEST_DIR": temporary, "MAM_ID": "fixture-cookie",
                     "FIRST_BODY": body, "FIRST_HTTP": str(status),
                     "FIRST_EXIT": str(exit_code),
+                    "POLLS": str(polls), "RECOVER_AT": str(recover_at),
+                    "CHANGE_AT": str(change_at), "MISSING_AT": str(missing_at),
                 },
                 text=True, capture_output=True, timeout=15,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            attempts = int((fixture / "attempts").read_text())
+            attempts = [int(tick) for tick in (fixture / "attempts").read_text().splitlines()]
         self.assertNotIn("fixture-cookie", result.stdout + result.stderr)
         self.assertNotIn("private-response-detail", result.stdout + result.stderr)
+        self.assertNotIn("198.51.100.", result.stdout + result.stderr)
         return attempts, result.stdout
 
-    def test_failed_registration_is_retried_without_another_ip_change(self):
+    def test_only_fixed_rejection_diagnostics_are_logged(self):
+        for message, status, label in [
+            ("Invalid session", 403, "invalid_session"),
+            ("No Session Cookie", 401, "no_session_cookie"),
+            ("Last change too recent", 429, "change_too_recent"),
+            ("Last change too recent", 200, "change_too_recent"),
+            ("Unrecognized rejection", 403, "access_denied"),
+        ]:
+            with self.subTest(status=status, label=label):
+                body = ('{"Success":false,"msg":"' + message +
+                        ': private-response-detail mam_id=fixture-cookie 198.51.100.99"}')
+                attempts, output = self.run_sync(body, status)
+                self.assertEqual(attempts, [0])
+                self.assertIn(f"reason={label};", output)
+                self.assertNotIn(message, output)
+                self.assertNotIn("registered successfully", output)
+
+    def test_rejection_retries_hourly_until_success_without_caching_failure(self):
+        attempts, output = self.run_sync(
+            '{"Success":true,"msg":"private-response-detail"}', 403,
+            polls=26, recover_at=24, missing_at=5)
+        self.assertEqual(attempts, [0, 12, 24])
+        self.assertEqual(output.count("HTTP=403"), 2)
+        self.assertIn("Dynamic Seedbox", output)
+        self.assertIn("IP/ASN", output)
+        self.assertEqual(output.count("MAM seedbox IP registered successfully"), 1)
+
+    def test_new_exit_retries_on_detection_and_return_without_waiting(self):
+        for status in (401, 403):
+            with self.subTest(status=status):
+                attempts, output = self.run_sync(
+                    "private-response-detail", status, polls=4, recover_at=3, change_at=2)
+                self.assertEqual(attempts, [0, 2, 3])
+                self.assertEqual(output.count("MAM seedbox IP registered successfully"), 1)
+
+    def test_transient_failure_is_retried_without_another_ip_change(self):
         for body, status, exit_code in [
-            ('{"Success":false,"msg":"private-response-detail"}', 403, 0),
+            ("Invalid session: private-response-detail", 503, 0),
             ('{"Success":false,"msg":"private-response-detail"}', 200, 0),
-            ('{"Success":true}', 403, 0),
             ('{"Success":true}', 302, 0),
             ('not-json', 200, 0),
             ('{"Success":true}', 200, 7),
+            ('No Session Cookie: private-response-detail', 403, 28),
+            ('', 'private-response-detail', 7),
         ]:
             with self.subTest(status=status, exit_code=exit_code):
                 attempts, output = self.run_sync(body, status, exit_code)
-                self.assertEqual(attempts, 2)
+                self.assertEqual(attempts, [0, 1])
+                self.assertNotIn("reason=", output)
                 self.assertEqual(output.count("ERROR: MAM seedbox registration failed"), 1)
                 self.assertEqual(output.count("MAM seedbox IP registered successfully"), 1)
 
     def test_successful_registration_records_the_current_address(self):
         attempts, output = self.run_sync('{"Success": true}', 200)
-        self.assertEqual(attempts, 1)
+        self.assertEqual(attempts, [0])
         self.assertEqual(output.count("MAM seedbox IP registered successfully"), 1)
         self.assertNotIn("ERROR:", output)
 

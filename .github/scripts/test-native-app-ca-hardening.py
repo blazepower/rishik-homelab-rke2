@@ -38,7 +38,6 @@ spec.loader.exec_module(guard)
 POLICY = guard.policy_keys(SHARED / "blocked-spkis.sha256")
 PYTHON_FILTER = json.loads((ROOT / ".github" / "security" / "media-runtime-ca-hardening-20261026.json").read_text())[
     "immutable_platform_evidence"]["prowlarr"]["filter_helper"]
-LEGACY_FILTER = "lscr.io/linuxserver/bazarr:v1.6.2-ls369@sha256:946dc8c5bb5331418eac60050cf40a63cb8f66ac039841dda493870e3559799c"
 BASELINE = json.loads((ROOT / ".github" / "security" / "fleet-application-ca-report.json").read_text())
 MAINTAINED = json.loads((ROOT / ".github" / "security" / "maintained-go-runtime.json").read_text())
 BOOKSHELF = json.loads((ROOT / ".github" / "security" / "bookshelf-compat-runtime.json").read_text())
@@ -164,8 +163,7 @@ class WiringTests(unittest.TestCase):
             self.assertEqual(ref.split(":")[0] + "@" + ref.split("@")[1],
                              baseline(profile)["running_imageID"].removeprefix("docker.io/"))
             self.assertEqual(image(profile, "ca-copy"), ref)
-            expected = LEGACY_FILTER if profile in ("qbittorrent", "gluetun") else PYTHON_FILTER
-            self.assertEqual(image(profile, "ca-filter"), expected)
+            self.assertEqual(image(profile, "ca-filter"), PYTHON_FILTER)
         self.assertIn("3.15-alpine@sha256:", release("qbittorrent")["spec"]["values"][
             "controllers"]["qbittorrent"]["containers"]["seed-policy"]["image"]["tag"])
 

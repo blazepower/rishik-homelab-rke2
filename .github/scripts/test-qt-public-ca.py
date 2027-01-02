@@ -132,7 +132,7 @@ class QtPublicStoreTests(unittest.TestCase):
         self.assertEqual([row["digest"] for row in manifest["manifests"] if
                           row.get("platform", {}).get("os") == "linux" and
                           row.get("platform", {}).get("architecture") == "amd64"], [vendor.split("@")[1]])
-        helper = native.image("qbittorrent", "ca-filter").replace("lscr.io/", "ghcr.io/")
+        helper = native.image("qbittorrent", "ca-filter")
         for image in (vendor, helper):
             docker("pull", "--platform", "linux/amd64", image, timeout=300)
         token = uuid.uuid4().hex
