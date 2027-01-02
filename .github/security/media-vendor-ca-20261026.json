@@ -12,18 +12,17 @@
   },
   "applications": {
     "bazarr": {
-      "gitops_image": "lscr.io/linuxserver/bazarr:v1.6.2-ls376@sha256:0cefde35456b7091f6431186d125f70b979584f1761b88e06656384a8e53fada",
+      "gitops_image": "lscr.io/linuxserver/bazarr:v1.6.3-ls379@sha256:492fc7168d647b0e01d4b1ebe4189f5d860aa67f58672cb91ea92bfd450831d9",
       "live_imageID": "lscr.io/linuxserver/bazarr@sha256:946dc8c5bb5331418eac60050cf40a63cb8f66ac039841dda493870e3559799c",
-      "previous_amd64": "lscr.io/linuxserver/bazarr@sha256:7f086a154470936463db52ad1fb9ea77cbcd2ee962ab08f08dad13540dde41e1",
-      "previous_created": "2026-10-21T00:03:04.678681023Z",
-      "selected_amd64": "lscr.io/linuxserver/bazarr@sha256:355c460add0e1689cbfafea6bd7d09ef83daab7b85a4139c537245dff9bc8b6b",
-      "selected_created": "2026-12-09T05:42:47.080169055Z",
-      "selected_pem_status": "DENIED",
-      "selected_denied": ["app/bazarr/bin/libs/certifi/cacert.pem"],
+      "previous_amd64": "lscr.io/linuxserver/bazarr@sha256:355c460add0e1689cbfafea6bd7d09ef83daab7b85a4139c537245dff9bc8b6b",
+      "previous_created": "2026-12-09T05:42:47.080169055Z",
+      "selected_amd64": "lscr.io/linuxserver/bazarr@sha256:91facbdfb3c9d7c2a85bea5d3c1e6240ffc28e2779f5bcb175ce0c0dc90a9a56",
+      "selected_created": "2026-12-30T01:57:58.150214177Z",
+      "selected_pem_status": "PEM_STORES_CLEAR",
+      "selected_denied": [],
       "selected_uninspected_stores": [],
       "selected_system_bundle_paths": ["etc/ssl/cert.pem", "etc/ssl/certs/ca-certificates.crt"],
-      "remediation": "BLOCKED",
-      "blocker": "The v1.6.2-ls376 OS stores are clear but vendored certifi still contains the denied root. Retain the read-only runtime CA overlay.",
+      "remediation": "VENDOR_1_6_3_WITH_READ_ONLY_OVERLAY",
       "live_runtime": {
         "openssl": "OpenSSL 3.5.9 29 Sep 2026",
         "default_context": {"root_count": 121, "denied_key_present": true},
@@ -33,7 +32,7 @@
           "denied_key_present": true
         }
       },
-      "coverage": "Historical live fields refer to ls369. The ls376 amd64 export had 121 public stores, one denied copy in certifi, Brotli 1.2.1-r0 and GLib 2.86.5-r0. Only the package_info build stamp changed among 6791 app files. This is not runtime or chain rejection certification."
+      "coverage": "Historical live fields refer to ls369. The ls376 export had one denied copy in certifi. The ls379 amd64 export had 121 public stores with no denied keys, application and pip Certifi 2026.10.23, Python 3.12.16, Brotli 1.2.1-r0 and GLib 2.86.5-r0. This is not runtime or chain rejection certification."
     },
     "prowlarr": {
       "gitops_image": "lscr.io/linuxserver/prowlarr:3.2.1.5871-ls175@sha256:1e7ebf860496bf38d1fd2886a8589ec13b833f56f41e5a02f2ced826292673ae",

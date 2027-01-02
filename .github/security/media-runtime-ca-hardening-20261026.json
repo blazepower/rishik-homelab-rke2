@@ -62,8 +62,8 @@
   },
   "immutable_platform_evidence": {
     "bazarr": {
-      "index": "lscr.io/linuxserver/bazarr@sha256:0cefde35456b7091f6431186d125f70b979584f1761b88e06656384a8e53fada",
-      "amd64": "lscr.io/linuxserver/bazarr@sha256:355c460add0e1689cbfafea6bd7d09ef83daab7b85a4139c537245dff9bc8b6b",
+      "index": "lscr.io/linuxserver/bazarr@sha256:492fc7168d647b0e01d4b1ebe4189f5d860aa67f58672cb91ea92bfd450831d9",
+      "amd64": "lscr.io/linuxserver/bazarr@sha256:91facbdfb3c9d7c2a85bea5d3c1e6240ffc28e2779f5bcb175ce0c0dc90a9a56",
       "python": "3.12",
       "certifi_packages": [
         "/app/bazarr/bin/libs/certifi",

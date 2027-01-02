@@ -35,6 +35,14 @@ take precedence over the corresponding UI settings. Searches may take longer.
 Check `memory.peak` and `memory.events` in the app's cgroup after scheduled
 searches; periodic working-set samples missed the short spikes.
 
+## Certifi and CA overlays
+
+The application and both CA init containers pin `v1.6.3-ls379`. It includes
+Certifi 2026.10.23 and preserves the Python 3.12 pip path. Keep the OS and
+both Certifi packages mounted read-only even when the vendor stores pass.
+The `ls380` rebuild moves pip to Python 3.14; before adopting it, update the
+copy script, filter paths and Helm mounts together or `ca-copy` will fail.
+
 ## Access
 
 - **HTTPS**: `https://bazarr.homelab` (via Traefik ingress with TLS)
