@@ -30,6 +30,19 @@ This deployment uses the [bjw-s app-template Helm chart](https://github.com/bjw-
 ## Access
 
 - **HTTPS**: `https://prowlarr.homelab` (via Traefik ingress with TLS)
+- **Tailscale**: `https://prowlarr.tail4217c.ts.net`
+
+Both ingresses terminate TLS and forward HTTP to port 9696. Prowlarr trusts
+forwarded headers from the cluster pod CIDR (`10.42.0.0/16`). The ingress-only
+NetworkPolicy restricts access to Traefik, this ingress's Tailscale proxy,
+Sonarr, Radarr, Bookshelf, Whisparr and the acquisition policy job. These
+clients share the trusted range. `PROWLARR__AUTH__REQUIRED=Enabled` overrides
+the stored local-address exemption without editing the PVC: even LAN and
+port-forward users must sign in. API clients still need their API keys.
+
+After rollout, each unauthenticated HTTPS root should return a 302 to the
+same host's **HTTPS** `/login` (200). `/api/v1/system/status` should return
+401 without a key. Check indexer sync and the acquisition job as well.
 
 ## Port Forwarding (for debugging)
 

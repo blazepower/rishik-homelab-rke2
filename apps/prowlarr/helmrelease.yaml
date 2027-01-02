@@ -95,6 +95,11 @@ spec:
                   configMapKeyRef:
                     name: prowlarr-config
                     key: TZ
+              # NetworkPolicy limits peers; a forwarded LAN address must still require login.
+              - name: PROWLARR__SERVER__TRUSTEDNETWORKS
+                value: "10.42.0.0/16"
+              - name: PROWLARR__AUTH__REQUIRED
+                value: "Enabled"
             resources:
               requests:
                 cpu: "100m"

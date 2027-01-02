@@ -110,6 +110,12 @@ def public_environment(app):
     result = {}
     for entry in entries:
         name = entry["name"]
+        if app == "prowlarr" and entry in (
+            {"name": "PROWLARR__SERVER__TRUSTEDNETWORKS", "value": "10.42.0.0/16"},
+            {"name": "PROWLARR__AUTH__REQUIRED", "value": "Enabled"},
+        ):
+            result[name] = entry["value"]
+            continue
         if app == "bazarr" and name in bazarr_limits and entry.get("value") == bazarr_limits[name]:
             result[name] = entry["value"]
             continue
@@ -618,6 +624,21 @@ class MediaOverlayWiringTests(unittest.TestCase):
             self.assertEqual(reference["nameReference"][0]["fieldSpecs"][0]["path"],
                              "spec/values/persistence/ca-guard/name")
             self.assertEqual(values(app)["persistence"]["ca-guard"]["name"], app + "-ca-guard")
+
+    def test_prowlarr_proxy_settings_are_exact_and_app_specific(self):
+        env = public_environment("prowlarr")
+        self.assertEqual(env["PROWLARR__SERVER__TRUSTEDNETWORKS"], "10.42.0.0/16")
+        self.assertEqual(env["PROWLARR__AUTH__REQUIRED"], "Enabled")
+        for app, name, value in (
+            ("prowlarr", "PROWLARR__SERVER__TRUSTEDNETWORKS", "0.0.0.0/0"),
+            ("prowlarr", "PROWLARR__AUTH__REQUIRED", "DisabledForLocalAddresses"),
+            ("bazarr", "PROWLARR__AUTH__REQUIRED", "Enabled"),
+        ):
+            manifest = values(app)
+            manifest["controllers"][app]["containers"]["app"]["env"] = [{"name": name, "value": value}]
+            with self.subTest(app=app, name=name), mock.patch.dict(globals(), {"values": lambda _: manifest}):
+                with self.assertRaisesRegex(ValueError, "Unexpected environment entry"):
+                    public_environment(app)
 
 
 class MediaSabBootstrapHarnessTests(unittest.TestCase):
