@@ -1,0 +1,69 @@
+name: Seerr cross-spawn package update
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the accepted amd64 archive from master, without deploying
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/overseerr/owned
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - name: Install pinned crane
+        env:
+          GOTOOLCHAIN: go1.27.5
+        run: |
+          go install github.com/google/go-containerregistry/cmd/crane@v0.22.1
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Build exact archive and exercise both package locations
+        run: |
+          set -euo pipefail
+          python3 build.py "$RUNNER_TEMP/seerr.tar"
+          image="$(jq -r '(.declared_imageID | split("@")[0]) + ":" + .tag' image.json)"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          docker load --input "$RUNNER_TEMP/seerr.tar"
+          docker run --rm -i --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --entrypoint node "$image" - < verify.cjs
+      - name: Verify original npm startup with isolated temporary data
+        run: |
+          set -euo pipefail
+          id="$(docker run -d --network none --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /app/config:rw,nosuid,nodev,size=128m,uid=1000,gid=1000,mode=0770 "$IMAGE")"
+          trap 'docker rm -f "$id" >/dev/null' EXIT
+          for attempt in {1..60}; do
+            if docker exec "$id" node -e '
+              fetch("http://127.0.0.1:5055/api/v1/status", {signal: AbortSignal.timeout(2000)})
+                .then(async r => process.exit(r.ok && (await r.json()).version ? 0 : 1))
+                .catch(() => process.exit(1))'; then
+              exit 0
+            fi
+            test "$(docker inspect --format '{{.State.Running}}' "$id")" = true
+            sleep 2
+          done
+          exit 1
+      - name: Publish the exact tested archive
+        if: inputs.publish && github.ref == 'refs/heads/master'
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          trap 'docker logout ghcr.io' EXIT
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          crane push "$RUNNER_TEMP/seerr.tar" "$IMAGE"
+          ref="$(jq -r .declared_imageID image.json)"
+          test "$(crane digest --full-ref "$IMAGE")" = "$ref"
+          echo "Accepted amd64: $ref" >> "$GITHUB_STEP_SUMMARY"
