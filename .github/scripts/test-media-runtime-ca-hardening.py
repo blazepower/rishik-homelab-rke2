@@ -15,6 +15,7 @@ import ssl
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 import unittest
@@ -1400,6 +1401,27 @@ class MediaRealVendorTests(unittest.TestCase):
                 finally:
                     log.unlink(missing_ok=True)
 
+    def check_prowlarr_proxy(self, name, token):
+        proxy = values("prowlarr")["controllers"]["prowlarr"]["containers"]["ingress-proxy"]
+        config = yaml.safe_load((ROOT / "apps/prowlarr/configmap.yaml").read_text())
+        security = proxy["securityContext"]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "Caddyfile"
+            path.write_text(config["data"]["Caddyfile"])
+            path.chmod(0o644)
+            subprocess.run([
+                "docker", "run", "-d", "--label", RUN_LABEL + "=" + token,
+                "--network", "container:" + name, "--read-only", "--cap-drop", "ALL",
+                "--user", f"{security['runAsUser']}:{security['runAsGroup']}",
+                "--security-opt", "no-new-privileges", "-v", f"{path}:/etc/caddy/Caddyfile:ro",
+                proxy["image"]["repository"] + ":" + proxy["image"]["tag"], *proxy["command"],
+            ], check=True, timeout=180)
+            probe = subprocess.run([
+                "docker", "exec", name, "curl", "-fsS", "--retry", "5", "--retry-connrefused",
+                "--max-time", "3", "-o", "/dev/null", "-w", "%{http_code}", "http://127.0.0.1:9697/ping",
+            ], check=True, capture_output=True, text=True, timeout=60)
+            self.assertEqual(probe.stdout, "200")
+
     def test_real_linux_docker_init_and_readonly_overlay(self):
         if not DOCKER:
             self.skipTest("Explicit --docker required; real Linux/Docker validation remains outstanding")
@@ -1474,6 +1496,8 @@ class MediaRealVendorTests(unittest.TestCase):
                             break
                         time.sleep(2)
                     self.assertTrue(ready, app + " original /init did not reach an HTTP/auth endpoint")
+                    if app == "prowlarr":
+                        self.check_prowlarr_proxy(name, token)
                     if app == "bazarr":
                         subprocess.run([
                             "docker", "exec", name, "python3", "-B", "-c",
