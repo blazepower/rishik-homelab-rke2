@@ -1,4 +1,4 @@
-"""Exercise the deployed seedbox-sync shell with synthetic, offline responses."""
+"""Exercise the deployed startup and seedbox-sync shells with offline fixtures."""
 
 import os
 from pathlib import Path
@@ -11,6 +11,8 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[2]
+CONTAINERS = yaml.safe_load((ROOT / "apps/qbittorrent/helmrelease.yaml").read_text())[
+    "spec"]["values"]["controllers"]["qbittorrent"]["containers"]
 PRELUDE = r"""
 if command -v cygpath >/dev/null 2>&1; then
   TEST_DIR=$(cygpath -u "$TEST_DIR")
@@ -19,7 +21,6 @@ TICKS=0
 curl() {
   case "$*" in
     *api/v2/app/version) printf 'v5.3.2';;
-    *api/v2/app/setPreferences) printf '%s\n' "$3" >> "$TEST_DIR/preferences";;
     *v1/publicip/ip) printf '{"public_ip":"198.51.100.11"}';;
     *https://t.myanonamouse.net/json/dynamicSeedbox.php)
       config=$(cat)
@@ -44,11 +45,34 @@ sleep() {
 
 
 class SeedboxSyncTests(unittest.TestCase):
+    def test_startup_waits_for_valid_lease_and_tunnel_before_native_init(self):
+        script = CONTAINERS["app"]["args"][0].replace("exec /init", 'echo "init:$TORRENTING_PORT"; exit 0')
+        fixture = r"""
+        tick=0
+        cat() {
+          case "$tick" in
+            0) return 1;;
+            1) echo 0;;
+            2) echo 65536;;
+            3) echo 123bad;;
+            4) echo 12345;;
+            5) echo 42344;;
+          esac
+        }
+        ip() {
+          [ "$*" = "-4 addr show dev tun0" ] && [ "$tick" != 4 ] && echo 'inet 192.0.2.1/32'
+        }
+        sleep() { tick=$((tick + 1)); [ "$tick" -le 5 ] || exit 2; }
+        """
+        result = subprocess.run(
+            [shutil.which("sh"), "-ec", fixture + "\n" + script],
+            text=True, capture_output=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[-1], "init:42344")
+
     def run_sync(self, body, status, exit_code=0):
-        release = yaml.safe_load(
-            (ROOT / "apps" / "qbittorrent" / "helmrelease.yaml").read_text())
-        script = release["spec"]["values"]["controllers"]["qbittorrent"][
-            "containers"]["vpn-sync"]["command"][-1]
+        script = CONTAINERS["vpn-sync"]["command"][-1]
         script = script.replace(
             "/tmp/gluetun/forwarded_port", '"$TEST_DIR/forwarded_port"')
         shell = shutil.which("sh")
@@ -66,9 +90,6 @@ class SeedboxSyncTests(unittest.TestCase):
                 text=True, capture_output=True, timeout=15,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual((fixture / "preferences").read_text().splitlines(), [
-                'json={"listen_port":12345,"current_network_interface":"tun0","current_interface_name":"tun0"}',
-            ])
             attempts = int((fixture / "attempts").read_text())
         self.assertNotIn("fixture-cookie", result.stdout + result.stderr)
         self.assertNotIn("private-response-detail", result.stdout + result.stderr)

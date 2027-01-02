@@ -165,7 +165,7 @@ class WiringTests(unittest.TestCase):
         self.assertIn("3.15-alpine@sha256:", release("qbittorrent")["spec"]["values"][
             "controllers"]["qbittorrent"]["containers"]["seed-policy"]["image"]["tag"])
 
-    def test_fail_closed_init_and_no_user_volumes_or_entrypoint_changes(self):
+    def test_fail_closed_init_and_no_user_volumes_or_unexpected_entrypoints(self):
         for profile in PROFILES:
             app, container, suffix, store = binding(profile)
             doc = release(app)
@@ -173,8 +173,14 @@ class WiringTests(unittest.TestCase):
             self.assertEqual(doc["spec"]["chart"]["spec"]["version"], "5.5.2")
             values = doc["spec"]["values"]
             controller = values["controllers"][app]
-            self.assertNotIn("command", controller["containers"][container])
-            self.assertNotIn("args", controller["containers"][container])
+            main = controller["containers"][container]
+            if profile == "qbittorrent":
+                self.assertEqual(main["command"], ["/bin/sh", "-ec"])
+                self.assertEqual(len(main["args"]), 1)
+                self.assertIn("exec /init\n", main["args"][0])
+            else:
+                self.assertNotIn("command", main)
+                self.assertNotIn("args", main)
             init = controller["initContainers"]
             self.assertEqual(init["ca-copy" + suffix]["command"],
                              ["/bin/sh", "/ca-guard/copy-ca-overlay.sh", profile])
@@ -205,10 +211,10 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(containers["vpn-sync"]["dependsOn"], "gluetun")
         self.assertEqual(containers["seed-policy"]["dependsOn"], "app")
         self.assertEqual(containers["gluetun"]["securityContext"]["capabilities"]["add"], ["NET_ADMIN"])
-        port_sync = containers["vpn-sync"]["command"][-1]
-        self.assertIn(r'\"current_network_interface\":\"tun0\"', port_sync)
-        self.assertIn(r'\"current_interface_name\":\"tun0\"', port_sync)
-        self.assertIn(r'\"listen_port\":$PORT', port_sync)
+        mounts = values["persistence"]["gluetun-data"]["advancedMounts"]["qbittorrent"]
+        for name in ("app", "seed-policy", "vpn-sync"):
+            self.assertEqual(mounts[name], [{"path": "/tmp/gluetun", "readOnly": True}])
+        self.assertNotIn("setPreferences", containers["vpn-sync"]["command"][-1])
         env = {e["name"]: e for e in containers["gluetun"]["env"]}
         self.assertEqual(env["WIREGUARD_PRIVATE_KEY"]["valueFrom"]["secretKeyRef"]["name"], "qbittorrent-vpn")
         self.assertEqual(env["VPN_TYPE"]["value"], "wireguard")

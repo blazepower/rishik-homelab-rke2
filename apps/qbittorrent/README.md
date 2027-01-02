@@ -7,8 +7,8 @@ qBittorrent torrent client running behind ProtonVPN WireGuard VPN via gluetun si
 Separate stock-image snapshots and shared eleven-key SPKI filtering protect qBittorrent and Gluetun
 before **any** normal container starts. Separate `emptyDir` stores mount each
 image's complete `/etc/ssl` and both source directories read-only; no user PVC is
-mounted into guard init. VPN dependencies, credential
-references, capabilities, probes, sidecars and entrypoints remain unchanged.
+mounted into guard init. The port gate runs after the guards and hands
+control to LinuxServer's original `/init`.
 
 Public PEM mitigation is **not** Qt/qbt-.NET/Go/custom/VPN chain certification.
 Credentialed VPN startup is not part of the isolated tests. All isolated
@@ -26,6 +26,20 @@ Verify the actual VPN, `tun0` binding, forwarded port and Bookshelf after rollou
 - **qBittorrent**: Torrent client sharing gluetun's network namespace
 - All qBittorrent traffic is forced through VPN (kill switch enabled)
 - Port forwarding enabled for better speeds and seeding
+
+### Forwarded port binding
+
+ProtonVPN assigns a dynamic port, not a fixed one. Before the first tracker
+announce, the app waits for an IPv4 address on `tun0` and a valid port in
+Gluetun's shared `forwarded_port` file. It passes `TORRENTING_PORT` to
+LinuxServer's launcher instead of starting with the previous saved port.
+The WebUI stays unready while waiting for the lease.
+
+Every 15 seconds `seed-policy` compares the live Web API port and interface
+with the lease and `tun0`. After a change it verifies both before requesting
+a tracker reannounce for running torrents only. Failed updates are retried;
+an absent or invalid lease never selects a fallback port. The on-disk
+configuration may show the old port until shutdown; check the live WebUI.
 
 ### MyAnonamouse dynamic seedbox authorization
 

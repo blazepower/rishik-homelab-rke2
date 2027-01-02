@@ -86,6 +86,42 @@ class PythonMediaRuntimeTests(unittest.TestCase):
                         "deleteFiles": ["true"],
                     })
 
+    def test_port_change_retries_and_announces_running_torrents_only_after_readback(self):
+        current = {"listen_port": 12345, "current_network_interface": "tun0", "current_interface_name": "tun0"}
+        wanted = {**current, "listen_port": 42345}
+        updates, announces = [], []
+
+        def urlopen(request, timeout):
+            path = request.full_url.split("/api/v2/")[1]
+            data = urllib.parse.parse_qs((request.data or b"").decode())
+            body = []
+            if path == "app/preferences":
+                body = current
+            elif path == "app/setPreferences":
+                updates.append(json.loads(data["json"][0]))
+                if len(updates) == 1:
+                    raise TimeoutError("unavailable")
+                if len(updates) == 3:
+                    current.update(updates[-1])
+            elif path == "torrents/info?filter=running":
+                self.assertEqual(current, wanted)
+                body = [{"hash": "running"}]
+            elif path == "torrents/reannounce":
+                announces.append(data["hashes"][0])
+            else:
+                self.assertEqual(path, "torrents/info?filter=all")
+            return io.StringIO(json.dumps(body))
+
+        with mock.patch.dict(os.environ, {"SEED_CATEGORY": "books", "POLL_INTERVAL_SECONDS": "15"}), mock.patch(
+            "urllib.request.urlopen", side_effect=urlopen
+        ), mock.patch.object(Path, "read_text", side_effect=[
+            "12345", "", "70000", *(["42345"] * 6),
+        ]), mock.patch("time.sleep", side_effect=[None] * 6 + [StopIteration]), redirect_stdout(io.StringIO()):
+            with self.assertRaises(StopIteration):
+                exec(compile(SEED_SOURCE, "seed-policy", "exec"), {})
+        self.assertEqual(updates, [wanted] * 3)
+        self.assertEqual(announces, ["running"])
+
     def test_seed_policy_starts_only_books_and_stops_only_other_seeders(self):
         torrents = [
             {"hash": "start", "category": "books", "progress": 1, "state": "stoppedUP"},
@@ -100,6 +136,10 @@ class PythonMediaRuntimeTests(unittest.TestCase):
         calls = []
 
         def urlopen(request, timeout):
+            if request.full_url.endswith("/app/preferences"):
+                return io.StringIO(json.dumps({
+                    "listen_port": 12345, "current_network_interface": "tun0", "current_interface_name": "tun0",
+                }))
             calls.append(request)
             response = mock.MagicMock()
             response.__enter__.return_value = io.StringIO(json.dumps(torrents))
@@ -107,7 +147,9 @@ class PythonMediaRuntimeTests(unittest.TestCase):
 
         with mock.patch.dict(os.environ, {"SEED_CATEGORY": "books", "POLL_INTERVAL_SECONDS": "15"}), mock.patch(
             "urllib.request.urlopen", side_effect=urlopen
-        ), mock.patch("time.sleep", side_effect=EndIteration), redirect_stdout(io.StringIO()):
+        ), mock.patch.object(Path, "read_text", return_value="12345"), mock.patch(
+            "time.sleep", side_effect=EndIteration
+        ), redirect_stdout(io.StringIO()):
             with self.assertRaises(EndIteration):
                 exec(compile(SEED_SOURCE, "seed-policy", "exec"), {})
         self.assertEqual(len(calls), 3)

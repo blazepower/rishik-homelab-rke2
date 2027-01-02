@@ -190,7 +190,7 @@ class QtPublicStoreTests(unittest.TestCase):
                         "--entrypoint", "/bin/sh", vendor, "-ec",
                         "mkdir -p /config/qBittorrent; "
                         "cp /probe/qt-ca-fixture.conf /config/qBittorrent/qBittorrent.conf; "
-                        "exec /app/qbittorrent-nox --webui-port=8080 --confirm-legal-notice",
+                        "exec /app/qbittorrent-nox --webui-port=8080 --torrenting-port=42344 --confirm-legal-notice",
                     )
                     try:
                         modes[mode] = json.loads(docker(

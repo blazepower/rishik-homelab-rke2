@@ -153,6 +153,8 @@ def probe(directory, mode, context="url-download"):
     if not ready:
         raise RuntimeError("Disposable loopback API did not become ready; no application logs dumped")
     preferences = json.loads(api("app/preferences"))
+    if context == "url-download" and preferences["listen_port"] != 42344:
+        raise ValueError("Startup port did not override the previous saved lease")
     if preferences.get("ignore_ssl_errors") is not False:
         raise ValueError("Actual daemon would ignore SSL errors")
     if any(preferences.get(key) is not False for key in ("dht", "lsd", "pex")):
