@@ -1,6 +1,6 @@
 # Overseerr → Seerr
 
-This deployment now runs **[Seerr](https://github.com/seerr-team/seerr)** (`ghcr.io/seerr-team/seerr`), the actively maintained successor to Overseerr/Jellyseerr. On first boot, Seerr automatically migrates the existing Overseerr SQLite DB (`/app/config/db/db.sqlite3`) and `settings.json` — no manual steps required.
+This deployment uses **[Seerr](https://github.com/seerr-team/seerr)** (`ghcr.io/blazepower/seerr-owned`, derived from `ghcr.io/seerr-team/seerr`), the actively maintained successor to Overseerr/Jellyseerr. On first boot, Seerr automatically migrates the existing Overseerr SQLite DB (`/app/config/db/db.sqlite3`) and `settings.json` — no manual steps required.
 
 The Helm release name, deployment name, PVC (`overseerr-config`), Service, and Ingress hostname are intentionally **kept as `overseerr`** to avoid breaking Flux state, ingress URLs, and dependent apps (Sonarr/Radarr webhooks, Homepage widgets). Rename later if desired.
 
@@ -22,7 +22,7 @@ once a vendor stable image supplies both fixes and passes the same checks.
 
 ## SYSTEM CA guard
 
-The HelmRelease is active with `spec.suspend: false`. Stock-image init copies the
+The HelmRelease is active with `spec.suspend: false`. The `ca-copy` init copies the
 exact Seerr image's `/etc/ssl` into an `emptyDir`; the shared eleven-key SPKI
 guard filters its public bundle before the unchanged entrypoint runs. The whole
 directory, including `cert.pem`, is read-only. This bundle-only image has no
@@ -32,7 +32,7 @@ empty fallback directories. Guard init has no config PVC access.
 This is **SYSTEM-only**: the guard does not change Node trust flags, extra roots,
 certifi, custom contexts, entrypoints or migration behavior. Seerr 3.5.2 ships
 Node22.23.5 and a public system bundle with zero blocked keys. Exact-image
-acceptance checks the audited index/amd64 digests and zero removals rather than
+acceptance checks the audited factory and owned amd64 digests and zero removals rather than
 requiring a blocked key in an already-clean vendor bundle. It still verifies
 unaffected roots, read-only stores, isolated original startup and native Node
 system/default/bundled root inventories. Historical 3.5.1 evidence remains in
@@ -43,7 +43,7 @@ See `.github/security/fleet-native-app-ca-report.json`; isolated validation:
 
 ## Overview
 
-This deployment uses the [bjw-s app-template Helm chart](https://github.com/bjw-s/helm-charts/tree/main/charts/other/app-template) with the official Seerr container image.
+This deployment uses the [bjw-s app-template Helm chart](https://github.com/bjw-s/helm-charts/tree/main/charts/other/app-template) with the pinned Seerr derivative.
 
 ## Configuration
 

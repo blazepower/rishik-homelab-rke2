@@ -42,6 +42,7 @@ BOOKSHELF = json.loads((ROOT / ".github" / "security" / "bookshelf-compat-runtim
 QBITTORRENT = json.loads((ROOT / ".github" / "security" / "qbittorrent-runtime.json").read_text())
 EVIDENCE = ROOT / ".github" / "security" / "fleet-native-app-ca-report.json"
 SEERR = json.loads(EVIDENCE.read_text())["immutable_images"]["overseerr"]
+SEERR_OWNED = json.loads((ROOT / "apps" / "overseerr" / "owned" / "image.json").read_text())
 
 
 def release(app):
@@ -65,7 +66,9 @@ def baseline(profile):
     if profile == "qbittorrent":
         return {**QBITTORRENT, "running_imageID": QBITTORRENT["declared_imageID"]}
     if profile == "overseerr":
-        return {"running_imageID": SEERR["index"], "immutable_amd64": SEERR["amd64"],
+        assert SEERR_OWNED["factory_amd64"] == SEERR["amd64"]
+        ref = SEERR_OWNED["declared_imageID"]
+        return {"running_imageID": ref, "immutable_amd64": ref,
                 "public_store_denied_copies": SEERR["public_store_denied_copies"],
                 "native_node_version": SEERR["native_node_version"]}
     needle = "/" + profile + "@"
@@ -111,6 +114,11 @@ def readonly_probe(profile):
 
 
 class WiringTests(unittest.TestCase):
+    def test_seerr_derivative_requires_the_audited_factory(self):
+        with mock.patch.dict(SEERR_OWNED, {"factory_amd64": "unrelated.invalid/image@sha256:" + "0" * 64}):
+            with self.assertRaises(AssertionError):
+                baseline("overseerr")
+
     def test_bookshelf_derivative_binding_rejects_another_repository(self):
         with mock.patch.dict(BOOKSHELF, {"declared_imageID": BOOKSHELF["declared_imageID"].replace(
                 "ghcr.io/blazepower/", "ghcr.io/another-owner/")}):
