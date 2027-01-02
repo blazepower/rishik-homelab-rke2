@@ -160,9 +160,14 @@ class PublicRootSnapshotTests(unittest.TestCase):
             "name": "hardcover-sync-credentials", "key": "HARDCOVER_API_KEY",
         })
         self.assertNotIn("envFrom", app)
+        # Kubernetes expands references only to earlier entries in the env list.
+        self.assertEqual([e for e in app["env"] if e["name"].startswith("HARDCOVER_")], [
+            hardcover,
+            {"name": "HARDCOVER_AUTH", "value": "Bearer $(HARDCOVER_API_KEY)"},
+        ])
         refs = [e for e in app["env"] if "secretKeyRef" in e.get("valueFrom", {})]
         self.assertCountEqual(refs, [
-            {"name": "HARDCOVER_AUTH", "valueFrom": hardcover["valueFrom"]},
+            hardcover,
             {"name": "POSTGRES_PASSWORD", "valueFrom": {"secretKeyRef": {
                 "name": "rreading-glasses-credentials", "key": "POSTGRES_PASSWORD",
             }}},

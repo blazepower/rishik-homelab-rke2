@@ -24,11 +24,13 @@ rreading-glasses consists of two components:
 
 ### Environment Variables (via SealedSecret)
 
-- `HARDCOVER_AUTH` reads only `hardcover-sync-credentials/HARDCOVER_API_KEY`
-  in `media`, not the sync job's Bookshelf key. RReading forwards the value
-  verbatim as `Authorization`. Before rollout, confirm the rotation process
-  supplied `Bearer <token>` with exactly one prefix and no trailing newline.
-  A successful sync alone is not proof: sync also accepts a bare token.
+- `HARDCOVER_API_KEY` reads only the bare token from
+  `media/hardcover-sync-credentials`, not the sync job's Bookshelf key.
+  Store it without a `Bearer ` prefix or trailing newline.
+- `HARDCOVER_AUTH` must follow `HARDCOVER_API_KEY` in the environment list.
+  Kubernetes expands `Bearer $(HARDCOVER_API_KEY)` before startup. RReading
+  sends this value unchanged as `Authorization`, so a prefixed token would
+  send the prefix twice.
 - `POSTGRES_PASSWORD` still reads `rreading-glasses-credentials/POSTGRES_PASSWORD`,
   shared with PostgreSQL.
 
@@ -148,18 +150,19 @@ kubectl exec -n media -it <rreading-glasses-pod> -- wget -O- http://rreading-gla
 kubectl exec -n media -it <postgresql-pod> -- pg_isready -U rreading_user -d rreading_glasses
 ```
 
-### Hardcover returns 401
+### Hardcover returns 400 or 401
 After rotation, confirm the RReading pod was recreated to pick up the new
 environment value. Request a known, uncached `/work/<hardcover-id>` from an
 allowed client and confirm it returns the expected metadata without an upstream
-401. A cache hit or health check does not exercise authentication. Do not dump
+400 or 401. A cache hit or health check does not exercise authentication. Do not dump
 Secrets, environment variables or request headers.
 
 ## API Endpoints
 
 The service exposes these endpoints:
 - `/health` - Health check endpoint
-- `/api/books/*` - Book metadata API
+- `/book/<edition-id>` - Book edition lookup
+- `/work/<hardcover-id>` - Work metadata lookup
 
 ## Notes
 

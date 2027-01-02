@@ -58,11 +58,13 @@ spec:
                   secretKeyRef:
                     name: rreading-glasses-credentials
                     key: POSTGRES_PASSWORD
-              - name: HARDCOVER_AUTH
+              - name: HARDCOVER_API_KEY
                 valueFrom:
                   secretKeyRef:
                     name: hardcover-sync-credentials
                     key: HARDCOVER_API_KEY
+              - name: HARDCOVER_AUTH
+                value: "Bearer $(HARDCOVER_API_KEY)"
             securityContext:
               allowPrivilegeEscalation: false
               readOnlyRootFilesystem: false

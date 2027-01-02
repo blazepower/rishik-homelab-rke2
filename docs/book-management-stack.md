@@ -230,8 +230,9 @@ kubeseal --format yaml \
 ### Hardcover Sync Credentials
 
 Follow [Hardcover Sync sealing instructions](../apps/hardcover-sync/README.md#sealing-secrets).
-Store `hardcover-sync-credentials/HARDCOVER_API_KEY` as `Bearer <token>`:
-RReading forwards the header value verbatim. `BOOKSHELF_API_KEY` is for sync only.
+Store `hardcover-sync-credentials/HARDCOVER_API_KEY` as a bare token without
+a trailing newline. Sync adds `Bearer ` in code; Kubernetes adds it once for
+RReading's `HARDCOVER_AUTH`. `BOOKSHELF_API_KEY` is for sync only.
 
 ## Deployment
 
@@ -382,7 +383,7 @@ kubectl get secret rreading-glasses-credentials -n media
 ```
 
 **Hardcover API errors**:
-- For 401s, follow the [RReading authentication checks](../apps/rreading-glasses/README.md#hardcover-returns-401).
+- For 400 or 401 responses, follow the [RReading authentication checks](../apps/rreading-glasses/README.md#hardcover-returns-400-or-401).
 - Check rate limits on Hardcover.app account
 
 ### Calibre-Web Issues
