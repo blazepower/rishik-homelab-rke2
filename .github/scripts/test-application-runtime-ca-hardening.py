@@ -41,12 +41,13 @@ class CalibreWiringTests(unittest.TestCase):
     def test_same_pinned_image_and_original_vendor_startup_are_preserved(self):
         controller = VALUES["controllers"]["calibre-web"]
         image = controller["containers"]["app"]["image"]
-        self.assertEqual(controller["initContainers"]["harden-certifi"]["image"], image)
-        self.assertEqual(controller["initContainers"]["bootstrap-library"]["image"], image)
+        for group in ("initContainers", "containers"):
+            for container in controller[group].values():
+                self.assertEqual(container["image"], image)
         self.assertNotIn("command", controller["containers"]["app"])
         self.assertNotIn("args", controller["containers"]["app"])
         self.assertEqual(image["tag"],
-                         "v4.0.8@sha256:5e00373854247750cc3e4479b492ae09293ff5e06ed10177f226634d97888679")
+                         "v5.0.0@sha256:96b653d693a644ef3d6daae5705b363df7db859ba0cc9c486467ee0c96262dec")
         self.assertEqual(controller["initContainers"]["harden-certifi"]["command"],
                          ["python3", "-B", "/ca-hardening/harden-certifi.py"])
         self.assertTrue(controller["initContainers"]["harden-certifi"]
@@ -119,6 +120,13 @@ class CalibreWiringTests(unittest.TestCase):
         app = pod["containers"][0]
         self.assertNotIn("command", app)
         self.assertNotIn("args", app)
+        env = {item["name"]: item.get("value") for item in app["env"]}
+        self.assertEqual(env["CWA_WEB_WORKERS"], "1")
+        self.assertEqual(env["CWA_WATCH_MODE"], "poll")
+        mounts = {mount["name"]: mount for mount in app["volumeMounts"]}
+        self.assertEqual(env["CWA_LIBRARY_DIR"], mounts["library"]["mountPath"])
+        self.assertEqual(env["CWA_INGEST_DIR"], mounts["ingest"]["mountPath"])
+        self.assertEqual(mounts["ingest"]["subPath"], "queue")
         mount = next(mount for mount in app["volumeMounts"] if mount["name"] == "certifi-overlay")
         self.assertEqual(mount, {"mountPath": guard.PACKAGE.as_posix(), "name": "certifi-overlay",
                                  "readOnly": True, "subPath": "certifi"})
@@ -260,17 +268,68 @@ class CalibreVendorDockerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, "isolated Docker operation failed: " + " ".join(args[:2]))
         return result.stdout
 
-    def create(self, options, command=()):
+    def create(self, options, command=(), image=None):
         name = "calibre-ca-test-" + uuid.uuid4().hex[:12]
         self.names.append(name)
         self.docker("create", "--name", name, "--platform=linux/amd64", "--network=none",
-                    *options, self.image, *command)
+                    *options, image or self.image, *command)
         return name
+
+    def copy_v4_fixture(self, path):
+        # Read the public CA bundle or SQL schema; never boot the old image.
+        image = ("docker.io/crocodilestick/calibre-web-automated:"
+                 "v4.0.8@sha256:5e00373854247750cc3e4479b492ae09293ff5e06ed10177f226634d97888679")
+        self.docker("pull", "--platform=linux/amd64", image, timeout=300)
+        legacy = self.create([], image=image)
+        self.docker("cp", f"{legacy}:{path}", str(self.base / path.name))
+
+    def test_upgrade_preserves_accounts_and_canonical_ingest(self):
+        self.copy_v4_fixture(Path("/app/calibre-web-automated/scripts/cwa_schema.sql"))
+        init = self.create([
+            "--entrypoint=python3", "--read-only", "--user=1000:1000", "--cap-drop=ALL",
+            "--tmpfs=/tmp:mode=1777", "--volume", str(self.base) + ":/fixtures:ro",
+            "--volume", str(APP / "configure-ingest.py") + ":/configure-ingest.py:ro",
+        ], ["-B", "-c", r"""
+from contextlib import closing
+from pathlib import Path
+import runpy, shutil, sqlite3
+app = Path('/app/calibre-web-automated')
+config, library, bridge = (Path('/tmp') / d for d in ('config', 'library', 'bridge'))
+for path in (config, library, bridge):
+    path.mkdir()
+shutil.copyfile(app / 'empty_library/metadata.db', library / 'metadata.db')
+original = (library / 'metadata.db').read_bytes()
+with closing(sqlite3.connect(config / 'app.db')) as db:
+    db.executescript('''
+        CREATE TABLE user(id INTEGER PRIMARY KEY, auto_send_enabled INTEGER);
+        INSERT INTO user VALUES (17, 1), (42, 0);
+        CREATE TABLE settings(config_calibre_dir TEXT, config_calibre_split INTEGER, config_embed_metadata INTEGER);
+        INSERT INTO settings VALUES ('/calibre-library', 0, 0);
+    ''')
+with closing(sqlite3.connect(config / 'cwa.db')) as db:
+    db.executescript(Path('/fixtures/cwa_schema.sql').read_text())
+    db.execute('INSERT INTO cwa_settings (kindle_epub_fixer_aggressive, ingest_timeout_minutes) VALUES (1, 23)')
+    db.commit()
+configure = runpy.run_path('/configure-ingest.py')['configure']
+for _ in range(2):
+    configure(config, library, bridge, app / 'scripts')
+    with closing(sqlite3.connect(config / 'cwa.db')) as db:
+        assert db.execute('''SELECT auto_convert, kindle_epub_fixer, auto_metadata_enforcement,
+            auto_ingest_automerge, hold_new_books, cwa_update_notifications, ingest_timeout_minutes
+            FROM cwa_settings''').fetchall() == [(0, 0, 0, 'new_record', 0, 0, 23)]
+    with closing(sqlite3.connect(config / 'app.db')) as db:
+        assert db.execute('SELECT * FROM user ORDER BY id').fetchall() == [(17, 0), (42, 0)]
+        assert db.execute('SELECT * FROM settings').fetchall() == [('/calibre-library', 0, 0)]
+    assert (library / 'metadata.db').read_bytes() == original
+    assert (bridge / 'queue').is_dir() and (bridge / 'state').is_dir()
+print('migration verified')
+"""])
+        self.assertIn(b"migration verified", self.docker("start", "--attach", init))
 
     def test_pinned_full_vendor_init_cannot_restore_certifi_and_native_rejects_bad_root(self):
         expected_startup = guard.VENDOR_STARTUP_HASHES
         self.assertEqual(json.loads(self.docker("image", "inspect", "--format={{json .Config.Entrypoint}}",
-                                                self.image)), ["/init"])
+                                                self.image)), ["/usr/local/bin/cwa-entrypoint"])
         self.assertIsNone(json.loads(self.docker("image", "inspect", "--format={{json .Config.Cmd}}",
                                                 self.image)))
         baseline_probe = (
@@ -288,8 +347,10 @@ class CalibreVendorDockerTests(unittest.TestCase):
         before = guard.certificates(original)
         denied = guard.policy(APP / "blocked-spkis.sha256")
         clean, counts = guard.sanitize(original, denied)
-        self.assertEqual(counts, {"before": 121, "after": 120, "removed": 1})
-        (self.base / "denied.pem").write_bytes(next(pem for pem, spki, _ in before if spki in denied))
+        self.assertEqual(counts, {"before": 113, "after": 113, "removed": 0})
+        self.copy_v4_fixture(Path("/lsiopy/lib/python3.13/site-packages/certifi/cacert.pem"))
+        legacy = guard.certificates((self.base / "cacert.pem").read_bytes())
+        (self.base / "denied.pem").write_bytes(next(pem for pem, spki, _ in legacy if spki in denied))
         (self.base / "allowed.pem").write_bytes(next(pem for pem, spki, _ in before if spki not in denied))
         output = self.base / "output"
         output.mkdir(mode=0o777)
@@ -310,11 +371,13 @@ class CalibreVendorDockerTests(unittest.TestCase):
         self.assertEqual((output / "certifi/cacert.pem").read_bytes(), clean)
         self.assertEqual(Counter(row[2] for row in guard.certificates(clean)),
                          Counter(der for _, spki, der in before if spki not in denied))
+        app_env = VALUES["controllers"]["calibre-web"]["containers"]["app"]["env"]
         main = self.create([
             "--cap-drop=ALL", "--cap-add=CHOWN", "--cap-add=SETUID", "--cap-add=SETGID",
             "--cap-add=DAC_OVERRIDE",
             "--cap-add=FOWNER",
-            "--env=PUID=1000", "--env=PGID=1000",
+            "--memory=1g", "--env=PUID=1000", "--env=PGID=1000",
+            *(f"--env={item['name']}={item['value']}" for item in app_env if "value" in item),
             "--volume", str(output / "certifi") + ":" + str(guard.PACKAGE) + ":ro",
             "--volume", str(output / "pip-certifi") + ":" + str(guard.PIP_PACKAGE) + ":ro",
             "--volume", str(output / "system-certs") + ":/etc/ssl/certs:ro",
@@ -330,18 +393,29 @@ class CalibreVendorDockerTests(unittest.TestCase):
                 ready = True
                 break
             time.sleep(1)
-        self.assertTrue(ready, "original /init did not reach Calibre service readiness")
+        self.assertTrue(ready, "vendor supervisor did not reach Calibre service readiness")
+        pip_bundle = self.docker("exec", main, "/usr/local/bin/python3", "-B", "-c",
+                                 "from pip._vendor import certifi; "
+                                 "assert certifi.__version__ == '2026.10.19'; print(certifi.where())")
+        self.assertEqual(pip_bundle.decode().strip(), str(guard.PIP_PACKAGE / "cacert.pem"))
         probe = r"""
-import certifi,requests,ssl,json,hashlib,os,errno
+import certifi,requests,ssl,hashlib,errno,sys
+from importlib.metadata import version
+from importlib.util import find_spec
 from pathlib import Path
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
 blocked=BLOCKED
+assert version('brotli')=='1.2.1' and version('pillow')=='13.0.0'
+assert certifi.__version__=='2026.11.20'
+assert find_spec('selenium') is None
+# The audited amd64 kepubify binary was rebuilt with Go 1.27.5.
+assert hashlib.sha256(Path('/usr/bin/kepubify').read_bytes()).hexdigest() == (
+    '8809df77bfb1732de99f6e1a386d27f01806e8b871b4dca095a97c72631046d5')
 assert certifi.where()=='/lsiopy/lib/python3.13/site-packages/certifi/cacert.pem'
 assert requests.certs.where()==certifi.where()
 contexts=[ssl.create_default_context()]
-contexts += [ssl.create_default_context(cafile=module.where()) for module in
-             (certifi,__import__('pip._vendor.certifi',fromlist=['where']))]
+contexts += [ssl.create_default_context(cafile=path) for path in (certifi.where(),sys.argv[1])]
 for ctx in contexts:
  for der in ctx.get_ca_certs(binary_form=True):
   c=x509.load_der_x509_certificate(der)
@@ -358,7 +432,7 @@ except OSError as error:
  assert error.errno in (errno.EROFS,errno.EBUSY), 'rename did not prove mount replacement protection'
 print('direct certifi/requests and pip native contexts clear; package replacement blocked')
 """.replace("BLOCKED", repr(sorted(denied)))
-        self.docker("exec", main, "python3", "-B", "-c", probe)
+        self.docker("exec", main, "python3", "-B", "-c", probe, pip_bundle.decode().strip())
         for fixture, allowed in (("denied.pem", False), ("allowed.pem", True)):
             result = subprocess.run([
                 "docker", "exec", main, "openssl", "verify", "-no-CApath", "-no-CAstore",

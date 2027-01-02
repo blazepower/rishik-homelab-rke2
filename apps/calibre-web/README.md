@@ -4,7 +4,7 @@ Calibre-Web is a web-based eBook library browser that provides a clean interface
 
 ## Overview
 
-- **Image**: `crocodilestick/calibre-web-automated:v4.0.8` (digest pinned in the HelmRelease)
+- **Image**: `crocodilestick/calibre-web-automated:v5.0.0` (digest pinned in the HelmRelease)
 - **Port**: 8083
 - **Access URL**: https://calibre.homelab
 - **Namespace**: media
@@ -43,8 +43,8 @@ Calibre-Web provides:
   wait for the other before starting any init container.
 - Browser uploads remain available. Bookshelf acquisitions are copied
   automatically to native CWA ingestion; desktop library/database sync is not used.
-- Keep **Admin > Database Configuration > Separate Book Files from Library**
-  unchecked. Only `/calibre-library` is mounted as library storage;
+- Keep **Separate Book Files from Library** unchecked. Only `/calibre-library`
+  is mounted as library storage;
   `/media/books` outside that mount is not persistent. Verify an actual EPUB
   download after importing, not just the book count or OPDS feed.
 
@@ -71,8 +71,8 @@ At most four unacknowledged books are queued at once, with free-space reserves
 on both volumes. A file consumed by CWA is only acknowledged after its exact hash
 appears in the managed library. Unacknowledged processing retries after 15
 minutes, at most three times; failures and metadata conflicts remain in
-`/bridge/state/staging.json` for inspection. CWA alone registers books using
-`calibredb`; the bridge never edits `metadata.db`.
+`/bridge/state/staging.json` for inspection. CWA's native ingest worker alone
+registers books; the bridge never edits `metadata.db`.
 
 `configure-ingest.py` runs before native startup and preserves accounts while
 setting the consolidated library path. Conversion, Kindle EPUB fixing, automatic
@@ -87,13 +87,36 @@ snapshot/backup policies. This avoids filling the 1Gi config volume with a secon
 copy of every imported EPUB. Certifi, pip's vendored certifi, and OpenSSL's CA bundle/hashed fallback
 are hardened against the existing eleven-SPKI deny policy, preserving all other
 anchors. Image updates require approval and matching pinned trust-store audits.
-Native CWA startup needs `DAC_OVERRIDE` to update its UID-1000-owned `dirs.json`
-and `FOWNER` to set permissions after assigning processed directories to that
-UID. Without these, initialization reports permission failures and can leave
-the watcher with an empty path. The staging sidecar and init containers still drop all
-capabilities, and read-only trust-store mounts prevent root replacement.
+The vendor supervisor starts as root to set up UID/GID 1000 and volume ownership,
+then runs the web service and ingest worker as the application user. The staging
+sidecar and init containers drop all capabilities. The trust-store mounts remain
+read-only.
 
-The CWA migration has pre-cutover Longhorn snapshots
+### CWA 4.0.8 to 5.0.0
+
+The [v5 release](https://github.com/crocodilestick/Calibre-Web-Automated/releases/tag/v5.0.0)
+replaces the classic UI and its private endpoints; OPDS stays at `/opds` on
+port 8083. `CWA_WEB_WORKERS=1` retains v4's single web process under the
+1Gi cap instead of starting up to four. Explicit library and ingest paths
+supersede legacy `dirs.json`.
+The new books review hold and daily counted update request are disabled.
+The obsolete aggressive Kindle fixer setting is removed by v5; the fixer
+itself remains off.
+
+The pinned amd64 release ships Brotli 1.2.1, Pillow 13.0.0, certifi 2026.11.20
+and system pip's certifi 2026.10.19. Its `kepubify` uses Go 1.27.5. The old
+Rust `zip` 8.6.0 came from Selenium Manager, absent in v5, not the OS `zip` tool.
+
+Before rollout, pass the isolated Linux tests, stop writers and take a
+consistent backup of **config, library and ingest together**. `configure-ingest`
+migrates `cwa.db` before the web service starts. Verify existing accounts,
+library counts, browser upload, and a new NAS-to-OPDS EPUB with the same SHA256.
+Check the new image's package report and runtime trust stores. For rollback,
+stop v5, restore all three claims to that same point and revert the entire
+upgrade (including the CA guard and ingest script) before starting v4. An
+image-only revert is unsafe.
+
+The earlier stock-to-CWA migration has pre-cutover Longhorn snapshots
 `calibre-library-before-cwa-20261031` and `calibre-config-before-cwa-20261031`
 in namespace `storage`. Restore the library and configuration as a pair before
 returning to the stock image; changing the image alone does not undo schema/path

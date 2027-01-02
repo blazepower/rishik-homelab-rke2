@@ -14,33 +14,49 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 PACKAGE = Path("/lsiopy/lib/python3.13/site-packages/certifi")
 PACKAGE_HASHES = {
-    "__init__.py": "7a52e5f4205f9b3d12a31898ceaa7e3f6837d19cc230700bcae1a9d91d1486c1",
+    "__init__.py": "fa4be7dc3e98e7cb80a2210b696a489f50757eadfdd0a02e7a74342a30879353",
     "__main__.py": "c410688fdd394d45812d118034e71fee88ba7beddd30fe1c1281bd3b232cd758",
-    "cacert.pem": "9cc2a774b5198dcff14d9be1e66091f538975d867ce029a96bce15a55dfd730f",
+    "cacert.pem": "bb92c6ac31c92f4f553bffd6bf093db02c858c23e111b0b4df9bafa3fdbe00d1",
     "core.py": "5c55f2727746e697f7edac9e17c377d8752e0da7ecca191531b3b80403d61dad",
     "py.typed": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
 }
-PIP_PACKAGE = Path("/lsiopy/lib/python3.13/site-packages/pip/_vendor/certifi")
+PIP_PACKAGE = Path("/usr/local/lib/python3.13/site-packages/pip/_vendor/certifi")
 PIP_PACKAGE_HASHES = {
-    "__init__.py": "f96d51ff2f1609a4a44f5b5d8eec47ff34c1658d581fac5081d3759db05a8ce1",
+    "__init__.py": "f8ccfc10235998c7edd340f2f305b5f3d71aed978aea82a02af30d7877bee902",
     "__main__.py": "d64dc2afde6f0b1c464460e58eb5b7c0c76965d2f73617f4bb59fe936a9db026",
     "LICENSE": "e93716da6b9c0d5a4a1df60fe695b370f0695603d21f6f83f053e42cfc10caf7",
-    "cacert.pem": "bbc7e9c01d7551bb8a159b5dedd989b8ee3ce105aff522b68eb1b01bf854cab0",
+    "cacert.pem": "50f79f98dac192b20dbf73f35c56f0b0c557ab267ff5199d1117cc1180b70785",
     "core.py": "82efc40952359b746ad32b69b0d13ad6181019c29a380b7d46cf46f0ab1308e2",
     "py.typed": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
 }
 VENDOR_STARTUP_HASHES = {
+    "usr/local/bin/cwa-entrypoint":
+        "d2ba51de4fe7198f1116c15ce550467e1d77963960b63a8cb8ac21a2fb707cba",
+    "usr/local/bin/cwa-user-setup":
+        "44ecb1206a1310bd8e1f08b9e14062e9a868d571883aeb921ed2c3538e6f6642",
+    "app/calibre-web-automated/scripts/cwa_supervisor.py":
+        "c5a0302bca75eaf9847c6ef212a5df587b12ab13cc5cfc4c49557613749b620f",
+    "app/calibre-web-automated/scripts/cwa_init.py":
+        "d3dd9885abe8e5cf5daa11f8d9bcbd5a01823d40caa75bd617fa08dc5a11c713",
+    "app/calibre-web-automated/scripts/auto_library.py":
+        "44b0a8fb397eb1bbca8b4b7430f74319a3cd0cddf60c9bcba296ce2435960e08",
+    "app/calibre-web-automated/cps.py":
+        "fe2e1b3fec66bdb92aeee4b55f9d9c0f61c4338f4e66df1f0c82a6f87f06ab91",
+    "etc/s6-overlay/s6-rc.d/cwa-ingest-service/run":
+        "3c42e4681f8dcada3e43373209e8709fb95e6efb63debbbe7b462a8192c2a7ae",
+    "app/calibre-web-automated/scripts/cwa_worker.py":
+        "c0c6c947fe1f58ee8ed365c163a0969047a7d4f74f6d4c1ce687b0972f92784a",
     "etc/s6-overlay/s6-rc.d/cwa-init/run":
-        "b8cffb33376ea7f92b374742987faff7a6d104fded3d1110fbc10853894d2357",
+        "9f04eb743adefbe90c4652531353a854214e79459c2cba852077eebc3ddda8b3",
     "etc/s6-overlay/s6-rc.d/svc-calibre-web-automated/run":
         "44bf6a134eb02bd59b3ab3a1e63c06b5c245be737e6aae75956e965bfc2c4f6e",
     "etc/s6-overlay/s6-rc.d/calibre-binaries-setup/run":
-        "a02ff2265a48d66153d5c008c230bd89038a766e7994874a2adcb12f37e77c8b",
+        "c693b5880e49be4e2f96a74c48eb9b6f7e1e9bf358d2332cf7b7de0b49cbf366",
     "etc/s6-overlay/s6-rc.d/cwa-auto-library/run":
         "0f740e2eb03007d35998752f9ac0c6a146537bad3d0e2b02669023353a433df7",
 }
 PEM = re.compile(rb"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", re.S)
-SYSTEM_BUNDLE_HASH = "9481fcd95f41b221f02f14d896535fe500bec539bc563c4cdca1acee483a8bdd"
+SYSTEM_BUNDLE_HASH = "e9c7b63ee2623386e9b0a3ee32f499d01a8ea23dc83b8383ddff9f8e749543b7"
 HASH_NAME = re.compile(r"([0-9a-f]{8})\.([0-9]+)")
 
 
