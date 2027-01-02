@@ -27,7 +27,7 @@ spec:
         fsGroup: 999
       containers:
         - name: postgresql
-          image: ghcr.io/blazepower/rreading-postgresql:3392fad323828bd710b980f52bd862a71b25f681@sha256:6f4258315b36b48ad7874a0b4674a0fc9c90a325ce37fe22fa4395f82fc8e228
+          image: ghcr.io/blazepower/rreading-postgresql:e192aee3295a96739cf6daee8e6fbc51ac0ee856@sha256:a2edf43621a7ad80f20dab3877a586b10976f604c3cd48a428413ceb4954a94d
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 5432

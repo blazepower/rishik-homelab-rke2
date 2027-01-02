@@ -47,7 +47,7 @@ does not upgrade or migrate the production database.
 ### Non-root PostgreSQL rebuild
 
 `postgresql.yaml` pins the accepted `ghcr.io/blazepower/rreading-postgresql`
-image from [build 53235284234](https://github.com/blazepower/rishik-homelab-rke2/actions/runs/53235284234).
+image from [build 53302423867](https://github.com/blazepower/rishik-homelab-rke2/actions/runs/53302423867).
 Track upstream patches in the Dockerfile, not by changing the deployment to
 an unmodified `postgres` image.
 
